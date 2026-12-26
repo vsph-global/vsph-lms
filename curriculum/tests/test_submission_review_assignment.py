@@ -44,13 +44,13 @@ def _client(user):
 
 def _detail_url(s):
     return (
-        f"/api/organizations/{s['org'].pk}/node-submission-details/"
+        f"/lms/api/organizations/{s['org'].pk}/node-submission-details/"
         f"?student_id={s['users']['student'].pk}&course_id={s['course'].pk}&node_id={s['node'].pk}"
     )
 
 
 def _review_url(s):
-    return f"/api/organizations/{s['org'].pk}/submissions/tasks/{s['submission'].pk}/review/"
+    return f"/lms/api/organizations/{s['org'].pk}/submissions/tasks/{s['submission'].pk}/review/"
 
 
 REVIEW = {"decision": "Approved", "awarded_score": 100, "feedback": "ok"}
@@ -86,3 +86,4 @@ def test_assigned_teacher_cannot_review_in_archived_course(review_setup):
     s["course"].save()
     assert _client(s["users"]["assigned"]).post(_review_url(s), REVIEW, format="json").status_code == 403
     assert _client(s["users"]["admin"]).post(_review_url(s), REVIEW, format="json").status_code == 200
+

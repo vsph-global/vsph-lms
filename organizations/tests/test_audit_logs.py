@@ -34,24 +34,24 @@ def test_mutating_request_is_recorded_and_admin_can_list(audit_setup):
         "start_date": str(date.today()),
         "end_date": str(date.today() + timedelta(days=30)),
     }
-    res = client.post(f"/api/organizations/{org.id}/batches/", payload, format="json")
+    res = client.post(f"/lms/api/organizations/{org.id}/batches/", payload, format="json")
     assert res.status_code == status.HTTP_201_CREATED
 
     log = AuditLog.objects.get(organization=org, method="POST")
     assert log.user_email == "admin@audit.com"
     assert log.action == "Created"
     assert log.status_code == 201
-    assert log.path == f"/api/organizations/{org.id}/batches/"
+    assert log.path == f"/lms/api/organizations/{org.id}/batches/"
 
-    res = client.get(f"/api/organizations/{org.id}/audit-logs/")
+    res = client.get(f"/lms/api/organizations/{org.id}/audit-logs/")
     assert res.status_code == status.HTTP_200_OK
     assert res.data["count"] == 1
     assert res.data["results"][0]["user_email"] == "admin@audit.com"
     assert res.data["results"][0]["method"] == "POST"
 
-    res = client.get(f"/api/organizations/{org.id}/audit-logs/?search=admin@audit.com&method=POST")
+    res = client.get(f"/lms/api/organizations/{org.id}/audit-logs/?search=admin@audit.com&method=POST")
     assert res.data["count"] == 1
-    res = client.get(f"/api/organizations/{org.id}/audit-logs/?method=DELETE")
+    res = client.get(f"/lms/api/organizations/{org.id}/audit-logs/?method=DELETE")
     assert res.data["count"] == 0
 
 
@@ -60,7 +60,7 @@ def test_audit_logs_require_org_admin(audit_setup):
     org = audit_setup["org"]
     client = APIClient()
     client.force_authenticate(audit_setup["teacher"])
-    res = client.get(f"/api/organizations/{org.id}/audit-logs/")
+    res = client.get(f"/lms/api/organizations/{org.id}/audit-logs/")
     assert res.status_code == status.HTTP_403_FORBIDDEN
 
 
@@ -85,11 +85,11 @@ def test_resource_audit_attribution_does_not_guess_actor_membership(audit_setup)
     middleware = AuditLogMiddleware(lambda request: HttpResponse(status=200))
     factory = RequestFactory()
     for path, expected_org in [
-        (f"/api/nodes/{node.pk}/complete/", second_org.pk),
-        (f"/api/quizzes/{quiz.pk}/submit/", second_org.pk),
-        ("/api/auth/logout/", None),
-        (f"/api/nodes/{node.pk + 10000}/complete/", None),
-        (f"/api/organizations/{first_org.pk}/members/", first_org.pk),
+        (f"/lms/api/nodes/{node.pk}/complete/", second_org.pk),
+        (f"/lms/api/quizzes/{quiz.pk}/submit/", second_org.pk),
+        ("/lms/api/auth/logout/", None),
+        (f"/lms/api/nodes/{node.pk + 10000}/complete/", None),
+        (f"/lms/api/organizations/{first_org.pk}/members/", first_org.pk),
     ]:
         request = factory.post(path)
         request.user = actor
@@ -97,3 +97,4 @@ def test_resource_audit_attribution_does_not_guess_actor_membership(audit_setup)
         log = AuditLog.objects.get(path=path)
         assert log.organization_id == expected_org
         assert log.user_id == actor.pk
+

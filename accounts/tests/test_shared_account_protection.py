@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""/api/users/ must not let any signed-in user list or edit other accounts, and
+"""/lms/api/users/ must not let any signed-in user list or edit other accounts, and
 org staff must not reinvite shared accounts."""
 
 import pytest
@@ -100,3 +100,4 @@ def test_teacher_cannot_reinvite(w):
     OrganizationMember.objects.create(organization=w["org"], user=p, role=Role.objects.get(name="student"))
     r = client(w["teacher"]).post(reverse("reinvite", kwargs={"identifier": "pend@t.com"}))
     assert r.status_code == 403
+

@@ -12,7 +12,7 @@ def test_curriculum_view():
     # Call the org-scoped courses list endpoint
     from organizations.models import Organization
     org = Organization.objects.create(name="CurOrg", slug="cur-org", contact_email="c@org.com")
-    url = f"/api/organizations/{org.id}/courses/"
+    url = f"/lms/api/organizations/{org.id}/courses/"
     response = client.get(url)
 
     assert response.status_code in (status.HTTP_200_OK, status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)

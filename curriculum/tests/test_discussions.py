@@ -49,7 +49,7 @@ def discussion_setup(db):
 
 
 def _threads_url(org, course):
-    return f"/api/organizations/{org.id}/courses/{course.id}/discussions/"
+    return f"/lms/api/organizations/{org.id}/courses/{course.id}/discussions/"
 
 
 @pytest.mark.django_db
@@ -119,3 +119,4 @@ def test_discussion_requires_title_and_body(discussion_setup):
     client.force_authenticate(discussion_setup["teacher"])
     res = client.post(threads_url, {"title": "  ", "body": ""}, format="json")
     assert res.status_code == status.HTTP_400_BAD_REQUEST
+

@@ -60,44 +60,44 @@ def test_student_cannot_change_roles(w):
     c = client(w["student"])
     sid, oid = w["r"]["student"].pk, w["r"]["org_admin"].pk
     # Delete org_admin, then rename student to org_admin: both steps must be refused.
-    assert c.delete(f"/api/roles/{oid}/").status_code == 403
-    assert c.patch(f"/api/roles/{sid}/", {"name": "org_admin"}, format="json").status_code == 403
-    assert c.put(f"/api/roles/{sid}/", {"name": "org_admin"}, format="json").status_code == 403
-    assert c.post("/api/roles/", {"name": "teacher"}, format="json").status_code == 403
+    assert c.delete(f"/lms/api/roles/{oid}/").status_code == 403
+    assert c.patch(f"/lms/api/roles/{sid}/", {"name": "org_admin"}, format="json").status_code == 403
+    assert c.put(f"/lms/api/roles/{sid}/", {"name": "org_admin"}, format="json").status_code == 403
+    assert c.post("/lms/api/roles/", {"name": "teacher"}, format="json").status_code == 403
     assert Role.objects.get(pk=sid).name == "student"
     assert Role.objects.filter(pk=oid, name="org_admin").exists()
 
 
 def test_superuser_can_change_roles(w):
-    r = client(w["su"]).patch(f"/api/roles/{w['r']['admin'].pk}/", {"description": "x"}, format="json")
+    r = client(w["su"]).patch(f"/lms/api/roles/{w['r']['admin'].pk}/", {"description": "x"}, format="json")
     assert r.status_code == 200
 
 
 @pytest.mark.parametrize("who", ["global_oa", "m2m_oa"])
 def test_org_admin_without_membership_role_sees_nothing_and_cannot_assign(w, who):
     c = client(w[who])
-    r = c.get("/api/user-roles/")
+    r = c.get("/lms/api/user-roles/")
     assert r.status_code == 200
     rows = r.data["results"] if isinstance(r.data, dict) else r.data
     assert rows == []
-    assert c.post("/api/user-roles/", {"user": str(w[who].pk), "role": w["r"]["admin"].pk}, format="json").status_code == 403
+    assert c.post("/lms/api/user-roles/", {"user": str(w[who].pk), "role": w["r"]["admin"].pk}, format="json").status_code == 403
     su_row = UserRole.objects.get(user=w["su"], role=w["r"]["superadmin"])
-    assert c.delete(f"/api/user-roles/{su_row.pk}/").status_code in (403, 404)
+    assert c.delete(f"/lms/api/user-roles/{su_row.pk}/").status_code in (403, 404)
     assert UserRole.objects.filter(pk=su_row.pk).exists()
     assert not UserRole.objects.filter(user=w[who], role=w["r"]["admin"]).exists()
 
 
 def test_org_admin_cannot_grant_admin(w):
     c = client(w["org_admin"])
-    assert c.post("/api/user-roles/", {"user": str(w["teacher"].pk), "role": w["r"]["admin"].pk}, format="json").status_code == 403
-    r = c.post("/api/user-roles/update-role/", {"user": w["teacher"].email, "old_role": "teacher", "new_role": "admin"}, format="json")
+    assert c.post("/lms/api/user-roles/", {"user": str(w["teacher"].pk), "role": w["r"]["admin"].pk}, format="json").status_code == 403
+    r = c.post("/lms/api/user-roles/update-role/", {"user": w["teacher"].email, "old_role": "teacher", "new_role": "admin"}, format="json")
     assert r.status_code == 403
     assert not UserRole.objects.filter(user=w["teacher"], role=w["r"]["admin"]).exists()
-    assert client(w["teacher"]).get("/api/users/").status_code == 403
+    assert client(w["teacher"]).get("/lms/api/users/").status_code == 403
 
 
 def test_org_admin_can_grant_org_roles_in_own_org(w):
-    r = client(w["org_admin"]).post("/api/user-roles/", {"user": str(w["student"].pk), "role": w["r"]["teacher"].pk}, format="json")
+    r = client(w["org_admin"]).post("/lms/api/user-roles/", {"user": str(w["student"].pk), "role": w["r"]["teacher"].pk}, format="json")
     assert r.status_code == 201
 
 
@@ -105,7 +105,7 @@ def test_org_admin_list_hides_admin_and_superadmin_rows(w):
     admin = _u("admin@t.com")
     OrganizationMember.objects.create(organization=w["a"], user=admin, role=w["r"]["teacher"])
     UserRole.objects.get_or_create(user=admin, role=w["r"]["admin"])
-    r = client(w["org_admin"]).get("/api/user-roles/")
+    r = client(w["org_admin"]).get("/lms/api/user-roles/")
     rows = r.data["results"] if isinstance(r.data, dict) else r.data
     names = {row["role_detail"]["name"] for row in rows}
     assert "admin" not in names and "superadmin" not in names
@@ -118,10 +118,10 @@ def test_org_admin_cannot_touch_platform_admin_member(w):
     UserRole.objects.get_or_create(user=admin, role=w["r"]["admin"])
     row = UserRole.objects.create(user=admin, role=w["r"]["teacher"])
     c = client(w["org_admin"])
-    assert c.delete(f"/api/user-roles/{row.pk}/").status_code in (403, 404)
+    assert c.delete(f"/lms/api/user-roles/{row.pk}/").status_code in (403, 404)
     assert UserRole.objects.filter(pk=row.pk).exists()
 
 
 def test_superuser_can_grant_admin(w):
-    r = client(w["su"]).post("/api/user-roles/", {"user": str(w["teacher"].pk), "role": w["r"]["admin"].pk}, format="json")
+    r = client(w["su"]).post("/lms/api/user-roles/", {"user": str(w["teacher"].pk), "role": w["r"]["admin"].pk}, format="json")
     assert r.status_code == 201

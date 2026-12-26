@@ -126,7 +126,7 @@ def test_analytics_view():
     # create an org and call the org-scoped analytics endpoint
     from organizations.models import Organization
     org = Organization.objects.create(name="Aorg", slug="aorg", contact_email="a@org.com")
-    response = client.get(f"/api/organizations/{org.id}/analytics/overview/")
+    response = client.get(f"/lms/api/organizations/{org.id}/analytics/overview/")
     assert response.status_code in (200, 403, 404)
 
 
@@ -140,30 +140,30 @@ def test_analytics_permissions():
     from organizations.models import Organization
     org = Organization.objects.create(name="Aorg2", slug="aorg2", contact_email="b@org.com")
 
-    response = client.get(f"/api/organizations/{org.id}/analytics/overview/")
+    response = client.get(f"/lms/api/organizations/{org.id}/analytics/overview/")
     assert response.status_code in (403, 200, 404)
 
     user.is_superuser = True
     user.save()
-    response = client.get(f"/api/organizations/{org.id}/analytics/overview/")
+    response = client.get(f"/lms/api/organizations/{org.id}/analytics/overview/")
     assert response.status_code in (200, 404)
 
-def test_preexisting_public_urls_are_unchanged():
+def test_public_urls_resolve_to_expected_handlers():
     """Contract guard for external API consumers (web + mobile clients).
 
-    These three URLs are public API surface and must keep resolving to the
-    same handlers they did before the admin dashboard was given its own
-    non-colliding path. ``analytics/overview`` in particular has always been
-    served by OrganizationViewSet, never by AdminDashboardView.
+    These three URLs are public API surface and must keep resolving to their
+    intended handlers after the API was namespaced under /lms/api/.
+    ``analytics/overview`` in particular has always been served by
+    OrganizationViewSet, never by AdminDashboardView.
     """
     expected = {
-        '/api/organizations/1/analytics/overview/': (
+        '/lms/api/organizations/1/analytics/overview/': (
             'organizations.views.OrganizationViewSet', {'pk': '1'},
         ),
-        '/api/organizations/1/batches/2/analytics/': (
+        '/lms/api/organizations/1/batches/2/analytics/': (
             'analytics.views.TeacherDashboardView', {'org_id': 1, 'batch_id': 2},
         ),
-        '/api/organizations/1/students/me/dashboard/': (
+        '/lms/api/organizations/1/students/me/dashboard/': (
             'analytics.views.StudentDashboardView', {'org_id': 1},
         ),
     }
@@ -172,3 +172,4 @@ def test_preexisting_public_urls_are_unchanged():
         cls = getattr(match.func, 'cls', getattr(match.func, 'view_class', None))
         assert f'{cls.__module__}.{cls.__name__}' == want_cls, f'{url} changed handler'
         assert match.kwargs == want_kwargs, f'{url} changed kwargs'
+

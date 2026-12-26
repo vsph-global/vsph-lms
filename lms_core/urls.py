@@ -27,29 +27,26 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
     SpectacularRedocView,
 )
-from accounts.views import ChangePasswordView
 
-API_ORG_PREFIX = "api/organizations/"
+API_ORG_PREFIX = "lms/api/organizations/"
 
 urlpatterns = [
     path("admin/", admin.site.urls),
     # ── API ───────────────────────────────────────────────────────────────────
-    path("api/", include("accounts.urls")),
-    path("auth/change-password/", ChangePasswordView.as_view(), name="root_change_password"),
-    path("api/", include("rbac.urls")),
-    path(API_ORG_PREFIX, include("organizations.urls")),
-    path("api/admin/", include("organizations.platform_urls")),
-    path(API_ORG_PREFIX, include("analytics.urls")),
-    path("api/", include("curriculum.urls")),
-    path("api/", include("gamification.urls")),
-    # ── OpenAPI schema + docs ─────────────────────────────────────────────────
-    path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
-    path(
-        "api/docs/",
-        SpectacularSwaggerView.as_view(url_name="schema"),
-        name="swagger-ui",
-    ),
-    path("api/redoc/", SpectacularRedocView.as_view(url_name="schema"), name="redoc"),
+    # All LMS API endpoints are namespaced under /lms/api/ so they can be
+    # reverse-proxied alongside CRM (/crm/api/) and the portal (/).
+    path("lms/api/", include([
+        path("", include("accounts.urls")),
+        path("", include("rbac.urls")),
+        path("organizations/", include("organizations.urls")),
+        path("admin/", include("organizations.platform_urls")),
+        path("organizations/", include("analytics.urls")),
+        path("", include("curriculum.urls")),
+        path("", include("gamification.urls")),
+        path("schema/", SpectacularAPIView.as_view(), name="schema"),
+        path("docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
+        path("redoc/", SpectacularRedocView.as_view(url_name="schema"), name="redoc"),
+    ])),
 ]
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

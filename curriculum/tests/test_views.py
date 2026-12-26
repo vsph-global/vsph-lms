@@ -24,13 +24,13 @@ def test_course_list_create():
 
     org = Organization.objects.create(name="Test Org", slug="test-org", contact_email="test@org.com")
     # correct endpoint is org-scoped
-    response = client.get(f"/api/organizations/{org.id}/courses/")
+    response = client.get(f"/lms/api/organizations/{org.id}/courses/")
     assert response.status_code in (status.HTTP_200_OK, status.HTTP_403_FORBIDDEN)
 
     # create a superuser to perform create
     admin = user_model.objects.create_superuser(email="admin@org.com", password="password123")
     client.force_authenticate(user=admin)
-    response = client.post(f"/api/organizations/{org.id}/courses/", {"title": "New Course", "status": "Published"})
+    response = client.post(f"/lms/api/organizations/{org.id}/courses/", {"title": "New Course", "status": "Published"})
     assert response.status_code in (status.HTTP_201_CREATED, status.HTTP_403_FORBIDDEN)
 
 
@@ -45,7 +45,7 @@ def test_course_retrieve():
     course = Course.objects.create(title="Test Course", organization=org)
 
     # roadmap retrieve endpoint
-    response = client.get(f"/api/organizations/{org.id}/courses/{course.id}/roadmap/")
+    response = client.get(f"/lms/api/organizations/{org.id}/courses/{course.id}/roadmap/")
     assert response.status_code in (status.HTTP_200_OK, status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND)
 
 
@@ -74,7 +74,7 @@ def test_roadmap_includes_is_completed_flags_for_nodes_and_course():
 
     StudentNodeProgress.objects.create(student=user, node=node, status='Completed')
 
-    response = client.get(f"/api/organizations/{org.id}/courses/{course.id}/roadmap/")
+    response = client.get(f"/lms/api/organizations/{org.id}/courses/{course.id}/roadmap/")
     assert response.status_code == status.HTTP_200_OK
     assert response.data['is_completed'] is True
     assert response.data['modules'][0]['nodes'][0]['is_completed'] is True
@@ -94,7 +94,7 @@ def test_module_create():
     admin = user_model.objects.create_superuser(email="admin2@org.com", password="password123")
     client.force_authenticate(user=admin)
     data = {"title": "New Module"}
-    response = client.post(f"/api/organizations/{org.id}/courses/{course.id}/modules/", data)
+    response = client.post(f"/lms/api/organizations/{org.id}/courses/{course.id}/modules/", data)
     assert response.status_code in (status.HTTP_201_CREATED, status.HTTP_403_FORBIDDEN)
 
 
@@ -187,7 +187,7 @@ def test_student_enrolled_courses():
     from curriculum.models import StudentNodeProgress
     StudentNodeProgress.objects.create(student=student, node=n2, status='Completed')
 
-    response = client.get(f"/api/organizations/{org.id}/my-courses/")
+    response = client.get(f"/lms/api/organizations/{org.id}/my-courses/")
     assert response.status_code == 200
     assert len(response.data) == 1
     assert response.data[0]['title'] == "Enrolled Course"

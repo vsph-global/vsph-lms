@@ -3,6 +3,7 @@
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 
 vi.mock('@/lib/toastApi', () => ({
@@ -229,6 +230,7 @@ describe('CourseBuilder - levels + chapters', () => {
   })
 
   it('saves a chapter under a level right away and deletes it', async () => {
+    const user = userEvent.setup()
     mockUseParams.mockReturnValue({ courseId: '10' })
 
     mockGetCourseModulesApi.mockResolvedValue([
@@ -248,14 +250,15 @@ describe('CourseBuilder - levels + chapters', () => {
 
     // open program modal for this module
     await waitFor(() => expect(screen.getAllByText('Beginner').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getByRole('button', { name: /Add Chapter/i }))
+    await user.click(screen.getByRole('button', { name: /Add Chapter/i }))
 
     // The chapter is POSTed on Add; the refetch then returns it from the server.
     mockGetModuleChaptersApi.mockResolvedValue([{ id: 5, title: 'Phase 1', sequence_order: 1 }])
     const dialog = await screen.findByRole('dialog')
     const [titleInput] = within(dialog).getAllByRole('textbox')
-    fireEvent.change(titleInput, { target: { value: 'Phase 1' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: /^Add$/i }))
+    await user.type(titleInput, 'Phase 1')
+    expect(titleInput).toHaveValue('Phase 1')
+    await user.click(within(dialog).getByRole('button', { name: /^Add$/i }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     expect(mockCreateChapterApi).toHaveBeenCalledWith('1', '10', '1', { title: 'Phase 1', description: '' })
@@ -263,9 +266,9 @@ describe('CourseBuilder - levels + chapters', () => {
     expect(await screen.findByText('Phase 1')).toBeTruthy()
 
     const delBtns = screen.getAllByRole('button', { name: 'Delete phase' })
-    fireEvent.click(delBtns.at(-1) as HTMLElement)
+    await user.click(delBtns.at(-1) as HTMLElement)
     const confirm = await screen.findByRole('heading', { name: /Confirm action/i })
-    fireEvent.click(within(confirm.parentElement as HTMLElement).getByRole('button', { name: 'OK' }))
+    await user.click(within(confirm.parentElement as HTMLElement).getByRole('button', { name: 'OK' }))
 
     await waitFor(() => expect(showToast).toHaveBeenCalledWith('Chapter deleted.', 'success'))
     expect(mockDeleteChapterApi).toHaveBeenCalledWith('1', '10', '1', 5)

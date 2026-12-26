@@ -53,7 +53,7 @@ def test_sequential_module_and_node_progression():
     batch.courses.add(course)
     BatchStudent.objects.create(batch=batch, student=member)
 
-    roadmap_url = f"/api/organizations/{org.id}/courses/{course.id}/roadmap/"
+    roadmap_url = f"/lms/api/organizations/{org.id}/courses/{course.id}/roadmap/"
 
     # --- Step 1: Initial state (no progress) ---
     res = client.get(roadmap_url)
@@ -73,7 +73,7 @@ def test_sequential_module_and_node_progression():
     assert modules_data[1]["nodes"][0]["is_accessible"] is False
 
     # Verify NodeDetail GET API endpoint locks
-    res_n3 = client.get(f"/api/organizations/{org.id}/courses/{course.id}/modules/{m1.id}/nodes/{n3.id}/")
+    res_n3 = client.get(f"/lms/api/organizations/{org.id}/courses/{course.id}/modules/{m1.id}/nodes/{n3.id}/")
     assert res_n3.status_code == status.HTTP_403_FORBIDDEN
     assert "locked" in res_n3.data["detail"]
 
@@ -88,11 +88,11 @@ def test_sequential_module_and_node_progression():
     assert modules_data[1]["is_accessible"] is False
 
     # Verify NodeDetail GET API is now unlocked for n3
-    res_n3 = client.get(f"/api/organizations/{org.id}/courses/{course.id}/modules/{m1.id}/nodes/{n3.id}/")
+    res_n3 = client.get(f"/lms/api/organizations/{org.id}/courses/{course.id}/modules/{m1.id}/nodes/{n3.id}/")
     assert res_n3.status_code == status.HTTP_200_OK
 
     # Verify n4 is still locked
-    res_n4 = client.get(f"/api/organizations/{org.id}/courses/{course.id}/modules/{m2.id}/nodes/{n4.id}/")
+    res_n4 = client.get(f"/lms/api/organizations/{org.id}/courses/{course.id}/modules/{m2.id}/nodes/{n4.id}/")
     assert res_n4.status_code == status.HTTP_403_FORBIDDEN
     assert "previous module" in res_n4.data["detail"]
 
@@ -106,7 +106,7 @@ def test_sequential_module_and_node_progression():
     assert modules_data[1]["nodes"][0]["is_accessible"] is True
 
     # Verify NodeDetail GET API is now unlocked for n4
-    res_n4 = client.get(f"/api/organizations/{org.id}/courses/{course.id}/modules/{m2.id}/nodes/{n4.id}/")
+    res_n4 = client.get(f"/lms/api/organizations/{org.id}/courses/{course.id}/modules/{m2.id}/nodes/{n4.id}/")
     assert res_n4.status_code == status.HTTP_200_OK
 
 
@@ -128,7 +128,7 @@ def test_staff_progression_bypass():
     n3 = Node.objects.create(title="M2 Node 3", module=m2, sequence_order=1)
     LearningMaterial.objects.create(node=n3, content_type="Link", content_url="https://example.com")
 
-    roadmap_url = f"/api/organizations/{org.id}/courses/{course.id}/roadmap/"
+    roadmap_url = f"/lms/api/organizations/{org.id}/courses/{course.id}/roadmap/"
 
     # Staff should have everything unlocked immediately without batch enrollment or completion progress
     res = client.get(roadmap_url)
@@ -141,5 +141,6 @@ def test_staff_progression_bypass():
     assert modules_data[1]["nodes"][0]["is_accessible"] is True
 
     # Detail endpoints should also bypass progression restrictions
-    res_n3 = client.get(f"/api/organizations/{org.id}/courses/{course.id}/modules/{m2.id}/nodes/{n3.id}/")
+    res_n3 = client.get(f"/lms/api/organizations/{org.id}/courses/{course.id}/modules/{m2.id}/nodes/{n3.id}/")
     assert res_n3.status_code == status.HTTP_200_OK
+

@@ -58,38 +58,38 @@ def platform(db):
 @pytest.mark.django_db
 def test_platform_user_directory_filters_and_permissions(platform):
     client = _client(platform["superuser"])
-    res = client.get("/api/users/")
+    res = client.get("/lms/api/users/")
     assert res.status_code == status.HTTP_200_OK
     assert res.data["count"] == 3
 
-    res = client.get("/api/users/?search=teach")
+    res = client.get("/lms/api/users/?search=teach")
     assert [u["email"] for u in res.data["results"]] == ["teacher@lms.com"]
 
-    res = client.get("/api/users/?role=teacher")
+    res = client.get("/lms/api/users/?role=teacher")
     assert [u["email"] for u in res.data["results"]] == ["teacher@lms.com"]
 
-    res = client.get(f"/api/users/?organization={platform['other_org'].id}")
+    res = client.get(f"/lms/api/users/?organization={platform['other_org'].id}")
     assert [u["email"] for u in res.data["results"]] == ["student@lms.com"]
 
-    res = client.get("/api/users/?organization=not-a-number")
+    res = client.get("/lms/api/users/?organization=not-a-number")
     assert res.data["count"] == 0
 
     # Global role assignments are searchable too.
     UserRole.objects.create(user=platform["student"], role=platform["roles"]["teacher"])
-    res = client.get("/api/users/?role=teacher")
+    res = client.get("/lms/api/users/?role=teacher")
     assert {u["email"] for u in res.data["results"]} == {
         "teacher@lms.com", "student@lms.com",
     }
 
     for user in (platform["teacher"], platform["student"]):
         client = _client(user)
-        assert client.get("/api/users/").status_code == status.HTTP_403_FORBIDDEN
-        assert client.post("/api/users/", {}, format="json").status_code == status.HTTP_403_FORBIDDEN
+        assert client.get("/lms/api/users/").status_code == status.HTTP_403_FORBIDDEN
+        assert client.post("/lms/api/users/", {}, format="json").status_code == status.HTTP_403_FORBIDDEN
         assert client.post(
-            "/api/users/bulk-upload/", {}, format="multipart"
+            "/lms/api/users/bulk-upload/", {}, format="multipart"
         ).status_code == status.HTTP_403_FORBIDDEN
         assert client.delete(
-            f"/api/users/{platform['teacher'].id}/"
+            f"/lms/api/users/{platform['teacher'].id}/"
         ).status_code == status.HTTP_403_FORBIDDEN
 
 
@@ -105,7 +105,7 @@ def test_superadmin_creates_invited_user_with_org_membership(platform):
         "organization_id": platform["org"].id,
     }
     with patch("accounts.views._send_invite_link") as mock_invite:
-        res = client.post("/api/users/", payload, format="json")
+        res = client.post("/lms/api/users/", payload, format="json")
     assert res.status_code == status.HTTP_201_CREATED, res.data
     assert res.data["email"] == "new.user@lms.com"
     assert res.data["status"] == User.STATUS_PENDING
@@ -120,16 +120,16 @@ def test_superadmin_creates_invited_user_with_org_membership(platform):
 
     # Cannot create superadmins or users without a valid organization.
     bad_role = {**payload, "email": "bad.role@lms.com", "role_id": platform["roles"]["superadmin"].id}
-    res = client.post("/api/users/", bad_role, format="json")
+    res = client.post("/lms/api/users/", bad_role, format="json")
     assert res.status_code == status.HTTP_400_BAD_REQUEST
 
     missing_org = {**payload, "email": "no.org@lms.com"}
     missing_org.pop("organization_id")
-    res = client.post("/api/users/", missing_org, format="json")
+    res = client.post("/lms/api/users/", missing_org, format="json")
     assert res.status_code == status.HTTP_400_BAD_REQUEST
 
     res = client.post(
-        "/api/users/", {**payload, "email": "new.user@lms.com"}, format="json"
+        "/lms/api/users/", {**payload, "email": "new.user@lms.com"}, format="json"
     )
     assert res.status_code == status.HTTP_400_BAD_REQUEST
 
@@ -149,7 +149,7 @@ def test_superadmin_bulk_uploads_invited_users_atomically(platform):
     )
     with patch("accounts.views._send_invite_link") as mock_invite:
         res = client.post(
-            "/api/users/bulk-upload/",
+            "/lms/api/users/bulk-upload/",
             {"file": upload, "role_id": role_id, "organization_id": org_id},
             format="multipart",
         )
@@ -176,7 +176,7 @@ def test_superadmin_bulk_uploads_invited_users_atomically(platform):
         "bad-users.csv", bad_csv.encode("utf-8"), content_type="text/csv"
     )
     res = client.post(
-        "/api/users/bulk-upload/",
+        "/lms/api/users/bulk-upload/",
         {"file": upload, "role_id": role_id, "organization_id": org_id},
         format="multipart",
     )
@@ -191,7 +191,7 @@ def test_superadmin_updates_profile_and_status(platform):
     client = _client(platform["superuser"])
     target = platform["teacher"]
     res = client.patch(
-        f"/api/users/{target.id}/",
+        f"/lms/api/users/{target.id}/",
         {"first_name": "Updated", "status": User.STATUS_INACTIVE},
         format="json",
     )
@@ -211,7 +211,7 @@ def test_superadmin_delete_user_soft_deletes_and_revokes_invites(platform):
         token="pending-token",
         expires_at=timezone.now() + timedelta(days=7),
     )
-    res = client.delete(f"/api/users/{target.id}/")
+    res = client.delete(f"/lms/api/users/{target.id}/")
     assert res.status_code == status.HTTP_204_NO_CONTENT
 
     deleted = User.all_objects.get(pk=target.pk)
@@ -223,14 +223,14 @@ def test_superadmin_delete_user_soft_deletes_and_revokes_invites(platform):
     assert membership.is_deleted is True
     assert not InviteToken.objects.filter(user=target, is_revoked=False).exists()
 
-    res = client.delete(f"/api/users/{platform['superuser'].id}/")
+    res = client.delete(f"/lms/api/users/{platform['superuser'].id}/")
     assert res.status_code == status.HTTP_400_BAD_REQUEST
 
 
 @pytest.mark.django_db
 def test_superadmin_reinvite_rejects_active_and_allows_pending(platform):
     client = _client(platform["superuser"])
-    res = client.post(f"/api/users/{platform['teacher'].email}/reinvite/")
+    res = client.post(f"/lms/api/users/{platform['teacher'].email}/reinvite/")
     assert res.status_code == status.HTTP_400_BAD_REQUEST
 
     pending = User.objects.create_user(
@@ -242,6 +242,7 @@ def test_superadmin_reinvite_rejects_active_and_allows_pending(platform):
         organization=platform["org"], user=pending, role=platform["roles"]["student"]
     )
     with patch("accounts.views._send_invite_link") as mock_invite:
-        res = client.post(f"/api/users/{pending.email}/reinvite/")
+        res = client.post(f"/lms/api/users/{pending.email}/reinvite/")
     assert res.status_code == status.HTTP_200_OK, res.data
     mock_invite.assert_called_once()
+

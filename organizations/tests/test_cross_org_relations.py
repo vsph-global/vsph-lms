@@ -56,7 +56,7 @@ def client(u):
 
 def test_student_cannot_be_put_in_another_orgs_batch(w):
     c = client(w["teacher_b"])
-    url = f"/api/organizations/{w['b'].pk}/students/{w['student_b'].pk}/"
+    url = f"/lms/api/organizations/{w['b'].pk}/students/{w['student_b'].pk}/"
     r = c.patch(url, {"batch_ids": [w["batch_a"].pk]}, format="json")
     assert r.status_code == 400 and "batch_ids" in r.data, r.data
     assert not BatchStudent.objects.filter(batch=w["batch_a"]).exists()
@@ -67,7 +67,7 @@ def test_student_cannot_be_put_in_another_orgs_batch(w):
 
 def test_staff_cannot_be_put_in_another_orgs_batch(w):
     c = client(w["admin_b"])
-    base = f"/api/organizations/{w['b'].pk}/staff/"
+    base = f"/lms/api/organizations/{w['b'].pk}/staff/"
     r = c.post(base, {"user_email": "new-staff@t.com", "first_name": "N", "last_name": "S",
                       "role_name": "teacher", "batches": [w["batch_a"].pk]}, format="json")
     assert r.status_code == 400 and "batches" in r.data, r.data
@@ -81,7 +81,7 @@ def test_staff_cannot_be_put_in_another_orgs_batch(w):
 
 def test_batch_cannot_link_another_orgs_course(w):
     c = client(w["teacher_b"])
-    base = f"/api/organizations/{w['b'].pk}/batches/"
+    base = f"/lms/api/organizations/{w['b'].pk}/batches/"
     r = c.post(base, {"name": "B2", "start_date": "2026-01-01", "end_date": "2026-12-31",
                       "courses": [w["course_a"].pk]}, format="json")
     assert r.status_code == 400 and "courses" in r.data, r.data
@@ -90,3 +90,4 @@ def test_batch_cannot_link_another_orgs_course(w):
     assert list(w["course_a"].batches.all()) == [w["batch_a"]]
     r = c.patch(f"{base}{w['batch_b'].pk}/", {"courses": [w["course_b"].pk]}, format="json")
     assert r.status_code == 200, r.data
+
