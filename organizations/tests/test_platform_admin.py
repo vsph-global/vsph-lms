@@ -49,16 +49,16 @@ def _client(user):
 def test_superadmin_org_listing_create_update_delete(platform):
     client = _client(platform["superuser"])
 
-    res = client.get("/api/organizations/")
+    res = client.get("/lms/api/organizations/")
     assert res.status_code == status.HTTP_200_OK
     assert res.data["count"] == 2
 
-    res = client.get("/api/organizations/?search=Inactive")
+    res = client.get("/lms/api/organizations/?search=Inactive")
     assert res.data["count"] == 1
 
     with patch("organizations.serializers._send_invite_link") as mock_invite:
         res = client.post(
-            "/api/organizations/",
+            "/lms/api/organizations/",
             {
                 "name": "Created Org",
                 "code": "CRE",
@@ -75,14 +75,14 @@ def test_superadmin_org_listing_create_update_delete(platform):
     ).exists()
 
     res = client.post(
-        "/api/organizations/",
+        "/lms/api/organizations/",
         {"name": "Created Org", "contact_email": "c2@org.com"},
         format="json",
     )
     assert res.status_code == status.HTTP_400_BAD_REQUEST
 
     res = client.patch(
-        f"/api/organizations/{created.id}/",
+        f"/lms/api/organizations/{created.id}/",
         {"name": "Renamed Org", "is_active": False},
         format="json",
     )
@@ -91,7 +91,7 @@ def test_superadmin_org_listing_create_update_delete(platform):
     assert created.name == "Renamed Org"
     assert created.is_active is False
 
-    res = client.delete(f"/api/organizations/{created.id}/")
+    res = client.delete(f"/lms/api/organizations/{created.id}/")
     assert res.status_code == status.HTTP_204_NO_CONTENT
     created.refresh_from_db()
     assert created.is_deleted is True
@@ -105,7 +105,7 @@ def test_superadmin_can_set_org_admin_password_on_create(platform):
 
     with patch("organizations.serializers._send_invite_link") as mock_invite:
         res = client.post(
-            "/api/organizations/",
+            "/lms/api/organizations/",
             {
                 "name": "Password Org",
                 "contact_email": "p@org.com",
@@ -119,7 +119,7 @@ def test_superadmin_can_set_org_admin_password_on_create(platform):
 
     with patch("organizations.serializers._send_invite_link") as mock_invite:
         res = client.post(
-            "/api/organizations/",
+            "/lms/api/organizations/",
             {
                 "name": "Password Org",
                 "contact_email": "p@org.com",
@@ -146,7 +146,7 @@ def test_superadmin_org_theme_colours_update_and_validation(platform):
     org = platform["org_active"]
 
     res = client.patch(
-        f"/api/organizations/{org.id}/",
+        f"/lms/api/organizations/{org.id}/",
         {"primary_color": "#123abc", "accent_color": "#f0a"},
         format="json",
     )
@@ -158,7 +158,7 @@ def test_superadmin_org_theme_colours_update_and_validation(platform):
     assert org.accent_color == "#f0a"
 
     res = client.patch(
-        f"/api/organizations/{org.id}/",
+        f"/lms/api/organizations/{org.id}/",
         {"primary_color": "not-a-colour"},
         format="json",
     )
@@ -171,27 +171,27 @@ def test_org_admin_cannot_list_all_or_mutate_organizations(platform):
     org_active = platform["org_active"]
     org_inactive = platform["org_inactive"]
 
-    res = client.get("/api/organizations/")
+    res = client.get("/lms/api/organizations/")
     assert res.status_code == status.HTTP_200_OK
     assert res.data["count"] == 1
     assert res.data["results"][0]["name"] == "Active Org"
 
     res = client.post(
-        "/api/organizations/", {"name": "Nope", "contact_email": "n@o.com"}, format="json"
+        "/lms/api/organizations/", {"name": "Nope", "contact_email": "n@o.com"}, format="json"
     )
     assert res.status_code == status.HTTP_403_FORBIDDEN
     res = client.patch(
-        f"/api/organizations/{org_active.id}/", {"name": "Nope"}, format="json"
+        f"/lms/api/organizations/{org_active.id}/", {"name": "Nope"}, format="json"
     )
     assert res.status_code == status.HTTP_403_FORBIDDEN
-    res = client.delete(f"/api/organizations/{org_inactive.id}/")
+    res = client.delete(f"/lms/api/organizations/{org_inactive.id}/")
     assert res.status_code == status.HTTP_403_FORBIDDEN
 
 
 @pytest.mark.django_db
 def test_platform_dashboard_requires_superadmin_and_returns_counts(platform):
     org_admin_client = _client(platform["org_admin"])
-    res = org_admin_client.get("/api/admin/dashboard/")
+    res = org_admin_client.get("/lms/api/admin/dashboard/")
     assert res.status_code == status.HTTP_403_FORBIDDEN
 
     teacher_role, _ = Role.objects.get_or_create(name="teacher")
@@ -206,7 +206,7 @@ def test_platform_dashboard_requires_superadmin_and_returns_counts(platform):
     )
 
     client = _client(platform["superuser"])
-    res = client.get("/api/admin/dashboard/")
+    res = client.get("/lms/api/admin/dashboard/")
     assert res.status_code == status.HTTP_200_OK
     assert res.data["total_organizations"] == 2
     assert res.data["total_active_organizations"] == 1
@@ -233,10 +233,10 @@ def test_superadmin_can_inspect_inactive_org_batches_and_students(platform):
     )
 
     client = _client(platform["superuser"])
-    res = client.get(f"/api/organizations/{inactive.id}/batches/")
+    res = client.get(f"/lms/api/organizations/{inactive.id}/batches/")
     assert res.status_code == status.HTTP_200_OK
     assert res.data["count"] == 1
-    res = client.get(f"/api/organizations/{inactive.id}/students/")
+    res = client.get(f"/lms/api/organizations/{inactive.id}/students/")
     assert res.status_code == status.HTTP_200_OK
     assert res.data["count"] == 1
 
@@ -250,7 +250,7 @@ def test_platform_audit_logs_require_superadmin_and_filter(platform):
         user_email="orgadmin@test.com",
         action="Created",
         method="POST",
-        path=f"/api/organizations/{org.id}/batches/",
+        path=f"/lms/api/organizations/{org.id}/batches/",
         status_code=201,
     )
     AuditLog.objects.create(
@@ -259,20 +259,21 @@ def test_platform_audit_logs_require_superadmin_and_filter(platform):
         user_email="super@test.com",
         action="Created",
         method="POST",
-        path="/api/organizations/",
+        path="/lms/api/organizations/",
         status_code=201,
     )
 
-    res = _client(platform["org_admin"]).get("/api/admin/audit-logs/")
+    res = _client(platform["org_admin"]).get("/lms/api/admin/audit-logs/")
     assert res.status_code == status.HTTP_403_FORBIDDEN
 
     client = _client(platform["superuser"])
-    res = client.get("/api/admin/audit-logs/")
+    res = client.get("/lms/api/admin/audit-logs/")
     assert res.status_code == status.HTTP_200_OK
     assert res.data["count"] == 2
     assert {row["organization_name"] for row in res.data["results"]} == {"Active Org", "Platform"}
 
-    res = client.get(f"/api/admin/audit-logs/?organization={org.id}&search=orgadmin&method=POST")
+    res = client.get(f"/lms/api/admin/audit-logs/?organization={org.id}&search=orgadmin&method=POST")
     assert res.data["count"] == 1
-    res = client.get("/api/admin/audit-logs/?method=DELETE")
+    res = client.get("/lms/api/admin/audit-logs/?method=DELETE")
     assert res.data["count"] == 0
+

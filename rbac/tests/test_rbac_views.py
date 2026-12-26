@@ -61,7 +61,7 @@ def test_role_list_hides_superadmin_for_authenticated_non_superuser():
     user = _make_user("user@rbac.com", "user_rbac")
 
     view = RoleViewSet.as_view({"get": "list"})
-    response = view(_get(factory, "/api/roles/", user))
+    response = view(_get(factory, "/lms/api/roles/", user))
 
     assert response.status_code == status.HTTP_200_OK
 
@@ -76,7 +76,7 @@ def test_role_list_keeps_superadmin_visible_for_superuser():
     superuser = _make_user("admin@rbac.com", "admin_rbac", superuser=True)
 
     view = RoleViewSet.as_view({"get": "list"})
-    response = view(_get(factory, "/api/roles/", superuser))
+    response = view(_get(factory, "/lms/api/roles/", superuser))
 
     assert response.status_code == status.HTTP_200_OK
 
@@ -90,7 +90,7 @@ def test_org_roles_requires_org_admin_access():
     user = _make_user("user@rbac.com", "user_rbac")
 
     view = RoleViewSet.as_view({"get": "org_roles"})
-    response = view(_get(factory, "/api/roles/org-roles/", user))
+    response = view(_get(factory, "/lms/api/roles/org-roles/", user))
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
 
@@ -102,7 +102,7 @@ def test_org_roles_hides_superadmin_for_org_admin():
     UserRole.objects.create(user=org_admin, role=roles["org_admin"])
 
     view = RoleViewSet.as_view({"get": "org_roles"})
-    response = view(_get(factory, "/api/roles/org-roles/", org_admin))
+    response = view(_get(factory, "/lms/api/roles/org-roles/", org_admin))
 
     assert response.status_code == status.HTTP_200_OK
 
@@ -140,7 +140,7 @@ def test_update_role_updates_existing_assignment_using_role_alias():
     response = view(
         _post(
             factory,
-            "/api/user-roles/update-role/",
+            "/lms/api/user-roles/update-role/",
             admin,
             {"user": user.email, "role": "student"},
         )
@@ -164,7 +164,7 @@ def test_update_role_rejects_duplicate_assignment():
     response = view(
         _post(
             factory,
-            "/api/user-roles/update-role/",
+            "/lms/api/user-roles/update-role/",
             admin,
             {
                 "user": user.email,
@@ -190,7 +190,7 @@ def test_update_role_requires_old_role_when_multiple_assignments_exist():
     response = view(
         _post(
             factory,
-            "/api/user-roles/update-role/",
+            "/lms/api/user-roles/update-role/",
             admin,
             {"user": user.email, "new_role": "org_admin"},
         )
@@ -212,7 +212,7 @@ def test_update_role_updates_specific_assignment_when_old_role_is_provided():
     response = view(
         _post(
             factory,
-            "/api/user-roles/update-role/",
+            "/lms/api/user-roles/update-role/",
             admin,
             {
                 "user": user.email,
@@ -239,7 +239,7 @@ def test_delete_role_endpoint_supports_role_id_alias():
     response = view(
         _delete(
             factory,
-            "/api/user-roles/delete-role/",
+            "/lms/api/user-roles/delete-role/",
             admin,
             {"user": str(user.id), "role_id": role_teacher.id},
         )
@@ -260,7 +260,7 @@ def test_delete_role_endpoint_returns_404_when_assignment_is_missing():
     response = view(
         _delete(
             factory,
-            "/api/user-roles/delete-role/",
+            "/lms/api/user-roles/delete-role/",
             admin,
             {"user": str(user.id), "role": role_teacher.id},
         )
@@ -268,3 +268,4 @@ def test_delete_role_endpoint_returns_404_when_assignment_is_missing():
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
     assert "not assigned" in response.data["detail"]
+

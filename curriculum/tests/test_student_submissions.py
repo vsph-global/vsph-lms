@@ -55,7 +55,7 @@ def test_task_submission(setup_data):
     client = APIClient()
     client.force_authenticate(user=setup_data["student"])
     
-    url = f"/api/nodes/{setup_data['node'].id}/task/submit/"
+    url = f"/lms/api/nodes/{setup_data['node'].id}/task/submit/"
     data = {"payload": {"answer": "This is my task submission."}}
     
     response = client.post(url, data, format='json')
@@ -75,7 +75,7 @@ def test_get_task_submissions(setup_data):
         payload={"answer": "First attempt"}
     )
     
-    url = f"/api/nodes/{setup_data['node'].id}/task/submit/"
+    url = f"/lms/api/nodes/{setup_data['node'].id}/task/submit/"
     response = client.get(url)
     assert response.status_code == status.HTTP_200_OK
     assert len(response.data) == 1
@@ -86,7 +86,7 @@ def test_quiz_submission(setup_data):
     client = APIClient()
     client.force_authenticate(user=setup_data["student"])
     
-    url = f"/api/quizzes/{setup_data['quiz'].id}/submit/"
+    url = f"/lms/api/quizzes/{setup_data['quiz'].id}/submit/"
     data = {
         "answers": [
             {
@@ -114,7 +114,7 @@ def test_quiz_submission_multi_correct(setup_data):
     q1.save()
     extra = QuizOption.objects.create(question=q1, option_text="Also correct", is_correct=True)
 
-    url = f"/api/quizzes/{setup_data['quiz'].id}/submit/"
+    url = f"/lms/api/quizzes/{setup_data['quiz'].id}/submit/"
     data = {
         "answers": [
             {
@@ -135,7 +135,7 @@ def test_roadmap_hides_correct_answers(setup_data):
     client = APIClient()
     client.force_authenticate(user=setup_data["student"])
     
-    url = f"/api/organizations/{setup_data['org'].id}/courses/{setup_data['course'].id}/roadmap/"
+    url = f"/lms/api/organizations/{setup_data['org'].id}/courses/{setup_data['course'].id}/roadmap/"
     response = client.get(url)
     
     assert response.status_code == status.HTTP_200_OK
@@ -179,7 +179,7 @@ def test_learner_progress_tracking(setup_data):
     OrganizationMember.objects.create(organization=org, user=teacher, role=admin_role)
     client.force_authenticate(user=teacher)
     
-    url = f"/api/organizations/{org.id}/learner-progress/"
+    url = f"/lms/api/organizations/{org.id}/learner-progress/"
     response = client.get(url, {"teacher_id": teacher.id})
     
     assert response.status_code == status.HTTP_200_OK
@@ -193,3 +193,4 @@ def test_learner_progress_tracking(setup_data):
     assert progress["modules_progress"] == "1/1"
     assert progress["last_activity"] is not None
     assert progress["pending_tasks_count"] == 1
+

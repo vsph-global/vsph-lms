@@ -109,7 +109,7 @@ def test_auto_generate_certificate_and_api_endpoints(test_setup):
 
     # Claim certificate via endpoint
     s["client"].force_authenticate(user=s["student_user"])
-    url = f"/api/organizations/{s['org'].id}/courses/{s['course'].id}/certificate/"
+    url = f"/lms/api/organizations/{s['org'].id}/courses/{s['course'].id}/certificate/"
     res = s["client"].get(url)
     assert res.status_code in [200, 201]
     data = res.json()
@@ -119,7 +119,7 @@ def test_auto_generate_certificate_and_api_endpoints(test_setup):
     cert_code = data["certificate_id"]
 
     # Verify via user UUID endpoint
-    user_url = f"/api/users/{s['student_user'].id}/certificates/"
+    user_url = f"/lms/api/users/{s['student_user'].id}/certificates/"
     res_user = s["client"].get(user_url)
     assert res_user.status_code == 200
     user_certs = res_user.json()
@@ -127,20 +127,20 @@ def test_auto_generate_certificate_and_api_endpoints(test_setup):
     assert user_certs[0]["certificate_id"] == cert_code
 
     # Verify via users/me endpoint
-    me_url = "/api/users/me/certificates/"
+    me_url = "/lms/api/users/me/certificates/"
     res_me = s["client"].get(me_url)
     assert res_me.status_code == 200
     assert len(res_me.json()) == 1
 
     # Verify via public verification endpoint
-    public_url = f"/api/certificates/{cert_code}/"
+    public_url = f"/lms/api/certificates/{cert_code}/"
     public_client = APIClient()
     res_pub = public_client.get(public_url)
     assert res_pub.status_code == 200
     assert res_pub.json()["certificate_id"] == cert_code
 
     # Verify org certificates list
-    org_url = f"/api/organizations/{s['org'].id}/certificates/"
+    org_url = f"/lms/api/organizations/{s['org'].id}/certificates/"
     res_org = s["client"].get(org_url)
     assert res_org.status_code == 200
     assert len(res_org.json()) == 1
@@ -155,7 +155,7 @@ def test_backend_html_preview_and_pdf_download(test_setup):
     StudentNodeProgress.objects.create(student=s["student_member"], node=s["node2"], status="Completed")
 
     s["client"].force_authenticate(user=s["student_user"])
-    url = f"/api/organizations/{s['org'].id}/courses/{s['course'].id}/certificate/"
+    url = f"/lms/api/organizations/{s['org'].id}/courses/{s['course'].id}/certificate/"
     res = s["client"].get(url)
     cert_code = res.json()["certificate_id"]
 
@@ -176,16 +176,17 @@ def test_backend_html_preview_and_pdf_download(test_setup):
     assert pdf_bytes.startswith(b"%PDF-")
 
     # 3. Test HTTP HTML preview endpoint
-    html_url = f"/api/certificates/{cert_code}/html/"
+    html_url = f"/lms/api/certificates/{cert_code}/html/"
     res_html = s["client"].get(html_url)
     assert res_html.status_code == 200
     assert "text/html" in res_html["content-type"]
     assert "CERTIFICATE OF COMPLETION" in res_html.content.decode("utf-8")
 
     # 4. Test HTTP PDF download endpoint
-    pdf_url = f"/api/certificates/{cert_code}/download/"
+    pdf_url = f"/lms/api/certificates/{cert_code}/download/"
     res_pdf = s["client"].get(pdf_url)
     assert res_pdf.status_code == 200
     assert res_pdf["content-type"] == "application/pdf"
     assert f"certificate_{cert_code}.pdf" in res_pdf["content-disposition"]
     assert res_pdf.content.startswith(b"%PDF-")
+

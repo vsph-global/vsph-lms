@@ -94,9 +94,10 @@ def test_analytics_view():
     client = APIClient()
     from organizations.models import Organization
     org = Organization.objects.create(name="MetricsOrg", slug="metrics-org", contact_email="m@org.com")
-    url = f"/api/organizations/{org.id}/analytics/overview/"
+    url = f"/lms/api/organizations/{org.id}/analytics/overview/"
     response = client.get(url)
 
     # The view may require authentication; accept 200, 401 or 404 if no metrics
     assert response.status_code in (status.HTTP_200_OK, status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND)
     # Add more assertions based on the response structure
+

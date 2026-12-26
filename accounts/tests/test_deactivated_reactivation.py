@@ -37,7 +37,7 @@ def test_accept_invite_refuses_deactivated_user(status):
     u = _deactivated(f"stud-{status}@t.com", status)
     token = _build_signed_token(u.email)
     InviteToken.objects.create(user=u, token=token, expires_at=timezone.now() + timedelta(days=7))
-    r = APIClient().post("/api/auth/accept-invite/",
+    r = APIClient().post("/lms/api/auth/accept-invite/",
                          {"token": token, "password": NEW_PW}, format="json")
     assert r.status_code == 400
     assert "access" not in r.data and "refresh" not in r.data
@@ -53,7 +53,7 @@ def test_accept_invite_still_activates_pending_invitee():
     u.save()
     token = _build_signed_token(u.email)
     InviteToken.objects.create(user=u, token=token, expires_at=timezone.now() + timedelta(days=7))
-    r = APIClient().post("/api/auth/accept-invite/",
+    r = APIClient().post("/lms/api/auth/accept-invite/",
                          {"token": token, "password": NEW_PW}, format="json")
     assert r.status_code == 200
     u.refresh_from_db()
@@ -66,7 +66,7 @@ def test_old_link_does_not_turn_deactivated_user_into_expired_invite():
     with mock.patch("django.core.signing.time.time", return_value=0):
         token = signer.sign(f"{u.email}:x")
     InviteToken.objects.create(user=u, token=token, expires_at=timezone.now() - timedelta(days=1))
-    r = APIClient().get("/api/auth/verify-invite/", {"token": token})
+    r = APIClient().get("/lms/api/auth/verify-invite/", {"token": token})
     assert r.status_code == 400
     u.refresh_from_db()
     assert u.status == User.STATUS_INACTIVE
@@ -91,5 +91,6 @@ def test_reinvited_expired_student_can_accept_fresh_invite(stored):
     with mock.patch("accounts.views.send_html_email_via_ses"):
         view._process_single_student({"email": "inv@t.com", "first_name": "New", "last_name": "N"}, org, batch)
     token = InviteToken.objects.filter(user=inv, is_revoked=False).latest("id").token
-    r = APIClient().post("/api/auth/accept-invite/", {"token": token, "password": NEW_PW}, format="json")
+    r = APIClient().post("/lms/api/auth/accept-invite/", {"token": token, "password": NEW_PW}, format="json")
     assert r.status_code == 200, r.data
+

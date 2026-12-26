@@ -24,7 +24,7 @@ def test_grade_route_is_gone_and_changes_nothing():
     client = APIClient()
     client.force_authenticate(user=student)
 
-    url = f"/api/submissions/{submission.id}/grade/"
+    url = f"/lms/api/submissions/{submission.id}/grade/"
     assert client.get(url).status_code == 404
     assert client.patch(url, {"awarded_score": 100, "feedback": "x"}, format="json").status_code == 404
 
@@ -33,3 +33,4 @@ def test_grade_route_is_gone_and_changes_nothing():
     assert submission.awarded_score is None
     with pytest.raises(NoReverseMatch):
         reverse("grade-submission", args=[submission.id])
+

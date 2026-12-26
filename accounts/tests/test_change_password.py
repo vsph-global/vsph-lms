@@ -23,7 +23,7 @@ def test_change_password_success():
     client = APIClient()
     client.force_authenticate(user=user)
 
-    url = "/api/auth/change-password/"
+    url = "/lms/api/auth/change-password/"
     payload = {
         "current_password": "OldSecurePassword123!",
         "new_password": "BrandNewPassword2026!",
@@ -43,8 +43,9 @@ def test_change_password_success():
 
 
 @pytest.mark.django_db
-def test_change_password_root_url_fallback():
-    """Verify that /auth/change-password/ without /api/ prefix also works."""
+def test_change_password_root_url_removed():
+    """Verify that /lms/auth/change-password/ fallback no longer exists
+    (all auth endpoints are namespaced under /lms/api/)."""
     user = User.objects.create_user(
         email="test_root_url@example.com",
         password="OldSecurePassword123!",
@@ -55,7 +56,7 @@ def test_change_password_root_url_fallback():
     client = APIClient()
     client.force_authenticate(user=user)
 
-    url = "/auth/change-password/"
+    url = "/lms/auth/change-password/"
     payload = {
         "current_password": "OldSecurePassword123!",
         "new_password": "BrandNewPassword2026!",
@@ -63,7 +64,7 @@ def test_change_password_root_url_fallback():
     }
 
     response = client.post(url, payload, format="json")
-    assert response.status_code == status.HTTP_200_OK
+    assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 @pytest.mark.django_db
@@ -79,7 +80,7 @@ def test_change_password_wrong_current_password():
     client = APIClient()
     client.force_authenticate(user=user)
 
-    url = "/api/auth/change-password/"
+    url = "/lms/api/auth/change-password/"
     payload = {
         "current_password": "IncorrectPassword999!",
         "new_password": "BrandNewPassword2026!",
@@ -104,7 +105,7 @@ def test_change_password_mismatch_confirm_password():
     client = APIClient()
     client.force_authenticate(user=user)
 
-    url = "/api/auth/change-password/"
+    url = "/lms/api/auth/change-password/"
     payload = {
         "current_password": "OldSecurePassword123!",
         "new_password": "BrandNewPassword2026!",
@@ -129,7 +130,7 @@ def test_change_password_same_as_current():
     client = APIClient()
     client.force_authenticate(user=user)
 
-    url = "/api/auth/change-password/"
+    url = "/lms/api/auth/change-password/"
     payload = {
         "current_password": "OldSecurePassword123!",
         "new_password": "OldSecurePassword123!",
@@ -145,7 +146,7 @@ def test_change_password_same_as_current():
 def test_change_password_unauthenticated():
     """Verify 401 Unauthorized for unauthenticated requests."""
     client = APIClient()
-    url = "/api/auth/change-password/"
+    url = "/lms/api/auth/change-password/"
     payload = {
         "current_password": "OldSecurePassword123!",
         "new_password": "BrandNewPassword2026!",
@@ -154,3 +155,4 @@ def test_change_password_unauthenticated():
 
     response = client.post(url, payload, format="json")
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
+

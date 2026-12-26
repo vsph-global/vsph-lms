@@ -38,7 +38,7 @@ def submission_scope():
     submission = TaskSubmission.objects.create(
         task=task, student=members["student"], payload={"paragraph": "Answer"}
     )
-    return org, course, members, submission, f"/api/nodes/{node.pk}/task/all-submissions/"
+    return org, course, members, submission, f"/lms/api/nodes/{node.pk}/task/all-submissions/"
 
 
 @pytest.mark.parametrize(
@@ -94,3 +94,4 @@ def test_deleted_parent_course_is_not_exposed(submission_scope):
     client = APIClient()
     client.force_authenticate(members["admin"].user)
     assert client.get(url).status_code == 404
+

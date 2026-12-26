@@ -54,7 +54,7 @@ def test_org_admin_role_filtering_and_actions():
     view = UserRoleViewSet.as_view({"get": "list"})
     
     # 1. OA lists roles - should see teacher1's role but NOT student2's role or superadmin's role
-    request = factory.get("/api/user-roles/")
+    request = factory.get("/lms/api/user-roles/")
     force_authenticate(request, user=oa)
     resp = view(request)
     assert resp.status_code == status.HTTP_200_OK
@@ -65,7 +65,7 @@ def test_org_admin_role_filtering_and_actions():
     assert str(sa.id) not in user_ids
     
     # 2. OA queries with email query param
-    request = factory.get("/api/user-roles/", {"user": "t1@test.com"})
+    request = factory.get("/lms/api/user-roles/", {"user": "t1@test.com"})
     force_authenticate(request, user=oa)
     resp = view(request)
     assert resp.status_code == status.HTTP_200_OK
@@ -74,7 +74,7 @@ def test_org_admin_role_filtering_and_actions():
     assert results[0]["user_detail"]["email"] == "t1@test.com"
 
     # 3. OA queries external user email - should return empty list
-    request = factory.get("/api/user-roles/", {"user": "s2@test.com"})
+    request = factory.get("/lms/api/user-roles/", {"user": "s2@test.com"})
     force_authenticate(request, user=oa)
     resp = view(request)
     assert resp.status_code == status.HTTP_200_OK
@@ -83,63 +83,64 @@ def test_org_admin_role_filtering_and_actions():
 
     # 4. OA tries to assign student role to teacher1 (already in organization) - SUCCESS
     view_create = UserRoleViewSet.as_view({"post": "create"})
-    request = factory.post("/api/user-roles/", {"user": str(teacher1.id), "role": roles["student"].id}, format="json")
+    request = factory.post("/lms/api/user-roles/", {"user": str(teacher1.id), "role": roles["student"].id}, format="json")
     force_authenticate(request, user=oa)
     resp = view_create(request)
     assert resp.status_code == status.HTTP_201_CREATED
     
     # 5. OA tries to assign superadmin role to teacher1 - FORBIDDEN
-    request = factory.post("/api/user-roles/", {"user": str(teacher1.id), "role": roles["superadmin"].id}, format="json")
+    request = factory.post("/lms/api/user-roles/", {"user": str(teacher1.id), "role": roles["superadmin"].id}, format="json")
     force_authenticate(request, user=oa)
     resp = view_create(request)
     assert resp.status_code == status.HTTP_403_FORBIDDEN
 
     # 6. OA tries to assign student role to student2 (not in organization) - FORBIDDEN
-    request = factory.post("/api/user-roles/", {"user": str(student2.id), "role": roles["teacher"].id}, format="json")
+    request = factory.post("/lms/api/user-roles/", {"user": str(student2.id), "role": roles["teacher"].id}, format="json")
     force_authenticate(request, user=oa)
     resp = view_create(request)
     assert resp.status_code == status.HTTP_403_FORBIDDEN
 
     # 7. OA tries to update teacher1's role to org_admin - SUCCESS
     view_update = UserRoleViewSet.as_view({"post": "update_role"})
-    request = factory.post("/api/user-roles/update-role/", {"user": teacher1.email, "old_role": "teacher", "new_role": "org_admin"}, format="json")
+    request = factory.post("/lms/api/user-roles/update-role/", {"user": teacher1.email, "old_role": "teacher", "new_role": "org_admin"}, format="json")
     force_authenticate(request, user=oa)
     resp = view_update(request)
     assert resp.status_code == status.HTTP_200_OK
 
     # 8. OA tries to update teacher1's role to superadmin - FORBIDDEN
-    request = factory.post("/api/user-roles/update-role/", {"user": teacher1.email, "old_role": "student", "new_role": "superadmin"}, format="json")
+    request = factory.post("/lms/api/user-roles/update-role/", {"user": teacher1.email, "old_role": "student", "new_role": "superadmin"}, format="json")
     force_authenticate(request, user=oa)
     resp = view_update(request)
     assert resp.status_code == status.HTTP_403_FORBIDDEN
 
     # 9. OA tries to delete student2's role - FORBIDDEN
     view_delete = UserRoleViewSet.as_view({"delete": "delete_role"})
-    request = factory.delete("/api/user-roles/delete-role/", {"user": student2.email, "role": "student"}, format="json")
+    request = factory.delete("/lms/api/user-roles/delete-role/", {"user": student2.email, "role": "student"}, format="json")
     force_authenticate(request, user=oa)
     resp = view_delete(request)
     assert resp.status_code == status.HTTP_403_FORBIDDEN
 
     # 10. OA tries to delete teacher1's role - SUCCESS
-    request = factory.delete("/api/user-roles/delete-role/", {"user": teacher1.email, "role": "student"}, format="json")
+    request = factory.delete("/lms/api/user-roles/delete-role/", {"user": teacher1.email, "role": "student"}, format="json")
     force_authenticate(request, user=oa)
     resp = view_delete(request)
     assert resp.status_code == status.HTTP_200_OK
 
     # 11. OA tries to self-assign a role - FORBIDDEN
-    request = factory.post("/api/user-roles/", {"user": str(oa.id), "role": roles["teacher"].id}, format="json")
+    request = factory.post("/lms/api/user-roles/", {"user": str(oa.id), "role": roles["teacher"].id}, format="json")
     force_authenticate(request, user=oa)
     resp = view_create(request)
     assert resp.status_code == status.HTTP_403_FORBIDDEN
 
     # 12. OA tries to self-update their own role - FORBIDDEN
-    request = factory.post("/api/user-roles/update-role/", {"user": oa.email, "old_role": "org_admin", "new_role": "teacher"}, format="json")
+    request = factory.post("/lms/api/user-roles/update-role/", {"user": oa.email, "old_role": "org_admin", "new_role": "teacher"}, format="json")
     force_authenticate(request, user=oa)
     resp = view_update(request)
     assert resp.status_code == status.HTTP_403_FORBIDDEN
 
     # 13. OA tries to self-delete their own role - FORBIDDEN
-    request = factory.delete("/api/user-roles/delete-role/", {"user": oa.email, "role": "org_admin"}, format="json")
+    request = factory.delete("/lms/api/user-roles/delete-role/", {"user": oa.email, "role": "org_admin"}, format="json")
     force_authenticate(request, user=oa)
     resp = view_delete(request)
     assert resp.status_code == status.HTTP_403_FORBIDDEN
+

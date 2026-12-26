@@ -126,7 +126,7 @@ def test_analytics_view():
     # create an org and call the org-scoped analytics endpoint
     from organizations.models import Organization
     org = Organization.objects.create(name="Aorg", slug="aorg", contact_email="a@org.com")
-    response = client.get(f"/api/organizations/{org.id}/analytics/overview/")
+    response = client.get(f"/lms/api/organizations/{org.id}/analytics/overview/")
     assert response.status_code in (200, 403, 404)
 
 
@@ -140,12 +140,12 @@ def test_analytics_permissions():
     from organizations.models import Organization
     org = Organization.objects.create(name="Aorg2", slug="aorg2", contact_email="b@org.com")
 
-    response = client.get(f"/api/organizations/{org.id}/analytics/overview/")
+    response = client.get(f"/lms/api/organizations/{org.id}/analytics/overview/")
     assert response.status_code in (403, 200, 404)
 
     user.is_superuser = True
     user.save()
-    response = client.get(f"/api/organizations/{org.id}/analytics/overview/")
+    response = client.get(f"/lms/api/organizations/{org.id}/analytics/overview/")
     assert response.status_code in (200, 404)
 
 def test_preexisting_public_urls_are_unchanged():
@@ -172,3 +172,4 @@ def test_preexisting_public_urls_are_unchanged():
         cls = getattr(match.func, 'cls', getattr(match.func, 'view_class', None))
         assert f'{cls.__module__}.{cls.__name__}' == want_cls, f'{url} changed handler'
         assert match.kwargs == want_kwargs, f'{url} changed kwargs'
+

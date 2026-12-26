@@ -97,13 +97,13 @@ def test_login_view():
     OrganizationMember.objects.create(organization=org, user=user, role=role)
 
     response = client.post(
-        "/api/auth/login/", 
+        "/lms/api/auth/login/", 
         {"email": "test@lms.com", "password": DEFAULT_VAL},
         HTTP_HOST="test-org-2.localhost"
     )
     assert response.status_code == status.HTTP_200_OK
 
-    response = client.post("/api/auth/login/", {"email": "test@lms.com", "password": WRONG_VAL})
+    response = client.post("/lms/api/auth/login/", {"email": "test@lms.com", "password": WRONG_VAL})
     # The login endpoint returns 400 Bad Request for invalid credentials
     assert response.status_code == status.HTTP_400_BAD_REQUEST
 
@@ -117,14 +117,14 @@ def test_user_update():
     client.force_authenticate(user=user)
 
     # Update own profile via the 'me' endpoint (partial update)
-    response = client.patch("/api/users/me/", {"first_name": "Updated"})
+    response = client.patch("/lms/api/users/me/", {"first_name": "Updated"})
     assert response.status_code == status.HTTP_200_OK
 
 
 @pytest.mark.django_db
 def test_login_invalid_credentials():
     client = APIClient()
-    response = client.post("/api/auth/login/", {"email": "invalid@lms.com", "password": WRONG_VAL})
+    response = client.post("/lms/api/auth/login/", {"email": "invalid@lms.com", "password": WRONG_VAL})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "Invalid credentials."
 
@@ -133,7 +133,7 @@ def test_login_invalid_credentials():
 def test_login_inactive_user():
     client = APIClient()
     user = User.objects.create_user(email="inactive@lms.com", password=DEFAULT_VAL, is_active=False, username="inactive_user")
-    response = client.post("/api/auth/login/", {"email": user.email, "password": DEFAULT_VAL})
+    response = client.post("/lms/api/auth/login/", {"email": user.email, "password": DEFAULT_VAL})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     # The login view returns an explicit message for inactive accounts
     assert response.data["detail"] == "Account is inactive. Please contact support."
@@ -149,7 +149,7 @@ def test_login_pending_user_message():
         is_active=False,
         status=User.STATUS_PENDING,
     )
-    response = client.post("/api/auth/login/", {"email": user.email, "password": DEFAULT_VAL})
+    response = client.post("/lms/api/auth/login/", {"email": user.email, "password": DEFAULT_VAL})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "Please accept your invitation to activate your account."
 
@@ -164,7 +164,7 @@ def test_login_reinvited_user_message():
         is_active=False,
         status=User.STATUS_REINVITED,
     )
-    response = client.post("/api/auth/login/", {"email": user.email, "password": DEFAULT_VAL})
+    response = client.post("/lms/api/auth/login/", {"email": user.email, "password": DEFAULT_VAL})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "Please accept your invitation to activate your account."
 
@@ -179,7 +179,7 @@ def test_login_expired_user_message():
         is_active=False,
         status=User.STATUS_EXPIRED,
     )
-    response = client.post("/api/auth/login/", {"email": user.email, "password": DEFAULT_VAL})
+    response = client.post("/lms/api/auth/login/", {"email": user.email, "password": DEFAULT_VAL})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "Your invitation has expired. Please contact your administrator."
 
@@ -203,7 +203,7 @@ def test_verify_invite_used_token():
         is_used=True,
     )
 
-    response = client.get(f"/api/auth/verify-invite/?token={token}")
+    response = client.get(f"/lms/api/auth/verify-invite/?token={token}")
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "This invite link has already been used."
 
@@ -227,7 +227,7 @@ def test_verify_invite_revoked_token():
         is_revoked=True,
     )
 
-    response = client.get(f"/api/auth/verify-invite/?token={token}")
+    response = client.get(f"/lms/api/auth/verify-invite/?token={token}")
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "This invite link has been revoked. Please use the latest invite link."
 
@@ -251,7 +251,7 @@ def test_verify_invite_deleted_user():
     )
     user.delete()
 
-    response = client.get(f"/api/auth/verify-invite/?token={token}")
+    response = client.get(f"/lms/api/auth/verify-invite/?token={token}")
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "This invitation is no longer valid because the account was deleted."
 
@@ -275,7 +275,7 @@ def test_accept_invite_deleted_user():
     )
     user.delete()
 
-    response = client.post("/api/auth/accept-invite/", {"token": token, "password": NEW_VAL})
+    response = client.post("/lms/api/auth/accept-invite/", {"token": token, "password": NEW_VAL})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "This invitation is no longer valid because the account was deleted."
 
@@ -301,7 +301,7 @@ def test_reinvite_updates_user_status():
         expires_at=timezone.now() + timedelta(days=7),
     )
 
-    response = client.post(f"/api/users/{user.email}/reinvite/")
+    response = client.post(f"/lms/api/users/{user.email}/reinvite/")
     assert response.status_code == status.HTTP_200_OK
     user.refresh_from_db()
     assert user.status == User.STATUS_REINVITED
@@ -310,7 +310,7 @@ def test_reinvite_updates_user_status():
     user = User.objects.create_user(email="user@logout.com", password=DEFAULT_VAL, username="logout_user")
     client.force_authenticate(user=user)
     refresh = RefreshToken.for_user(user)
-    response = client.post("/api/auth/logout/", {"refresh": str(refresh)})
+    response = client.post("/lms/api/auth/logout/", {"refresh": str(refresh)})
     assert response.status_code == status.HTTP_205_RESET_CONTENT
     assert response.data["detail"] == "Successfully logged out."
 
@@ -320,7 +320,7 @@ def test_logout_invalid_token():
     client = APIClient()
     user = User.objects.create_user(email="user@logout.com", password=DEFAULT_VAL, username="logout_user2")
     client.force_authenticate(user=user)
-    response = client.post("/api/auth/logout/", {"refresh": "invalidtoken"})
+    response = client.post("/lms/api/auth/logout/", {"refresh": "invalidtoken"})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "Invalid or expired token."
 
@@ -333,12 +333,12 @@ def test_me_endpoint():
     client.force_authenticate(user=user)
 
     # Test GET
-    response = client.get("/api/users/me/")
+    response = client.get("/lms/api/users/me/")
     assert response.status_code == status.HTTP_200_OK
     assert response.data["email"] == user.email
 
     # Test PATCH
-    response = client.patch("/api/users/me/", {"first_name": "Updated"})
+    response = client.patch("/lms/api/users/me/", {"first_name": "Updated"})
     assert response.status_code == status.HTTP_200_OK
     user.refresh_from_db()
     assert user.first_name == "Updated"
@@ -351,7 +351,7 @@ def test_accept_invite_expired_token():
     expired_token = TimestampSigner().sign(user.email)
     InviteToken.objects.create(user=user, token=expired_token, expires_at=timezone.now() - timedelta(seconds=1))
 
-    response = client.post("/api/auth/accept-invite/", {"token": expired_token, "password": NEW_VAL})
+    response = client.post("/lms/api/auth/accept-invite/", {"token": expired_token, "password": NEW_VAL})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "Your invitation has expired."
 
@@ -359,7 +359,7 @@ def test_accept_invite_expired_token():
 @pytest.mark.django_db
 def test_accept_invite_invalid_token():
     client = APIClient()
-    response = client.post("/api/auth/accept-invite/", {"token": "invalidtoken", "password": NEW_VAL})
+    response = client.post("/lms/api/auth/accept-invite/", {"token": "invalidtoken", "password": NEW_VAL})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["detail"] == "Invalid invite link."
 
@@ -374,7 +374,7 @@ def test_accept_invite_success():
     valid_token = signer.sign(user.email)
     InviteToken.objects.create(user=user, token=valid_token, expires_at=timezone.now() + timedelta(days=7))
 
-    response = client.post("/api/auth/accept-invite/", {"token": valid_token, "password": NEW_VAL})
+    response = client.post("/lms/api/auth/accept-invite/", {"token": valid_token, "password": NEW_VAL})
     assert response.status_code == status.HTTP_200_OK
     user.refresh_from_db()
     assert user.is_active
@@ -389,7 +389,7 @@ def test_reset_password_accepts_invite_token():
     valid_token = signer.sign(user.email)
     InviteToken.objects.create(user=user, token=valid_token, expires_at=timezone.now() + timedelta(days=7))
 
-    response = client.post("/api/auth/reset-password/", {"token": valid_token, "password": NEW_VAL})
+    response = client.post("/lms/api/auth/reset-password/", {"token": valid_token, "password": NEW_VAL})
     assert response.status_code == status.HTTP_200_OK
     user.refresh_from_db()
     assert user.is_active
@@ -414,7 +414,7 @@ def test_reset_password_with_inactive_organization_membership_returns_forbidden(
 
     valid_token = signer.sign(user.email)
     InviteToken.objects.create(user=user, token=valid_token, expires_at=timezone.now() + timedelta(days=7))
-    response = client.post("/api/auth/reset-password/", {"token": valid_token, "password": NEW_VAL})
+    response = client.post("/lms/api/auth/reset-password/", {"token": valid_token, "password": NEW_VAL})
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert "inactive organization" in response.data["detail"].lower()
@@ -430,7 +430,7 @@ def test_login_embeds_organizations_in_token():
     OrganizationMember.objects.create(organization=org, user=user, role=role)
 
     resp = client.post(
-        "/api/auth/login/", 
+        "/lms/api/auth/login/", 
         {"email": user.email, "password": DEFAULT_VAL},
         HTTP_HOST="orgx.localhost"
     )
@@ -601,3 +601,4 @@ def test_accept_invite_user_does_not_exist_extra():
     response = APIClient().post(reverse("accept_invite"), {"token": token, "password": NEW_VAL})
     assert response.status_code == 400
     assert response.data["detail"] == "This link is no longer valid. Please request a fresh link."
+

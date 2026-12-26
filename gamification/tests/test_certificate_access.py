@@ -35,13 +35,13 @@ def cert_setup():
 def test_public_routes_refuse_numeric_id(cert_setup, suffix):
     cert = cert_setup["cert"]
     client = APIClient()
-    assert client.get(f"/api/certificates/{cert.pk}/{suffix}/").status_code == 404
-    assert client.get(f"/api/certificates/{cert.certificate_id}/{suffix}/").status_code == 200
+    assert client.get(f"/lms/api/certificates/{cert.pk}/{suffix}/").status_code == 404
+    assert client.get(f"/lms/api/certificates/{cert.certificate_id}/{suffix}/").status_code == 200
 
 
 def test_public_verify_hides_email_and_user_id(cert_setup):
     cert = cert_setup["cert"]
-    res = APIClient().get(f"/api/certificates/{cert.certificate_id}/")
+    res = APIClient().get(f"/lms/api/certificates/{cert.certificate_id}/")
     assert res.status_code == 200
     student = res.data["student"]
     assert "email" not in student
@@ -52,7 +52,7 @@ def test_public_verify_hides_email_and_user_id(cert_setup):
 @pytest.mark.parametrize("query", ["?format=json", ""])
 def test_org_download_needs_owner_or_staff(cert_setup, query):
     s = cert_setup
-    url = f"/api/organizations/{s['org'].pk}/certificates/{s['cert'].pk}/download/{query}"
+    url = f"/lms/api/organizations/{s['org'].pk}/certificates/{s['cert'].pk}/download/{query}"
 
     assert APIClient().get(url).status_code == 401
 
@@ -67,3 +67,4 @@ def test_org_download_needs_owner_or_staff(cert_setup, query):
     admin = APIClient()
     admin.force_authenticate(user=User.objects.create_superuser(email="root@access.test", password="x"))
     assert admin.get(url).status_code == 200
+

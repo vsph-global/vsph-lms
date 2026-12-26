@@ -42,7 +42,7 @@ def test_org_admin_can_create_and_assign_teacher(api_setup):
     client = APIClient()
     client.force_authenticate(user=api_setup["admin"])
     
-    url = f"/api/organizations/{api_setup['org'].id}/courses/"
+    url = f"/lms/api/organizations/{api_setup['org'].id}/courses/"
     data = {
         "title": "New Course",
         "teachers": [api_setup["teacher1"].id]
@@ -61,7 +61,7 @@ def test_teacher_cannot_create_course(api_setup):
     client = APIClient()
     client.force_authenticate(user=api_setup["teacher1"])
     
-    url = f"/api/organizations/{api_setup['org'].id}/courses/"
+    url = f"/lms/api/organizations/{api_setup['org'].id}/courses/"
     data = {"title": "Teacher Course"}
     
     response = client.post(url, data, format='json')
@@ -78,7 +78,7 @@ def test_teacher_sees_only_assigned_courses(api_setup):
     client = APIClient()
     client.force_authenticate(user=api_setup["teacher1"])
     
-    url = f"/api/organizations/{api_setup['org'].id}/courses/"
+    url = f"/lms/api/organizations/{api_setup['org'].id}/courses/"
     response = client.get(url)
     
     assert response.status_code == status.HTTP_200_OK
@@ -94,7 +94,7 @@ def test_assigned_teacher_can_manage_course_content(api_setup):
     client.force_authenticate(user=api_setup["teacher1"])
     
     # Create module
-    url = f"/api/organizations/{api_setup['org'].id}/courses/{course.id}/modules/"
+    url = f"/lms/api/organizations/{api_setup['org'].id}/courses/{course.id}/modules/"
     data = {"title": "Module 1"}
     response = client.post(url, data, format='json')
     assert response.status_code == status.HTTP_201_CREATED
@@ -108,9 +108,10 @@ def test_unassigned_teacher_cannot_access_course_content(api_setup):
     client.force_authenticate(user=api_setup["teacher1"])
     
     # Try to GET course detail
-    url = f"/api/organizations/{api_setup['org'].id}/courses/{course.id}/"
+    url = f"/lms/api/organizations/{api_setup['org'].id}/courses/{course.id}/"
     response = client.get(url)
     assert response.status_code == status.HTTP_403_FORBIDDEN
     # Actually get_object_or_404 will find it but check_object_permissions will fail
     # In my view, I call get_object_or_404 then check_object_permissions.
     # DRF check_object_permissions raises PermissionDenied which is 403.
+
