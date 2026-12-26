@@ -173,3 +173,4 @@ def test_public_urls_resolve_to_expected_handlers():
         assert f'{cls.__module__}.{cls.__name__}' == want_cls, f'{url} changed handler'
         assert match.kwargs == want_kwargs, f'{url} changed kwargs'
 
+
