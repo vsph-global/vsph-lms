@@ -52,7 +52,7 @@ function App() {
   return (
     <TenantProvider>
       <ToastContainer />
-      <BrowserRouter>
+      <BrowserRouter basename="/lms">
       <ThemeManager />
       <div className="h-screen flex flex-col">
       <div className="flex-1 min-h-0 overflow-auto">
