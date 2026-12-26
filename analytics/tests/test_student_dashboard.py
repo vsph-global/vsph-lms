@@ -5,7 +5,10 @@ import datetime
 import uuid
 import pytest
 from django.contrib.auth import get_user_model
-from rest_framework.test import APIRequestFactory
+from rest_framework.test import APIRequestFactory, APIClient
+from django.utils import timezone
+from datetime import timedelta
+from django.urls import reverse
 
 from analytics.views import StudentDashboardView
 from organizations.models import Organization, OrganizationMember, Batch, BatchStudent
@@ -98,8 +101,8 @@ def test_student_dashboard_counts_only_batch_assigned_courses():
     batch = Batch.objects.create(
         organization=org,
         name='Batch 1',
-        start_date='2026-01-01',
-        end_date='2026-12-31',
+        start_date=timezone.localdate(),
+        end_date=timezone.localdate() + timedelta(days=1),
     )
     batch.courses.add(course_1)
     BatchStudent.objects.create(batch=batch, student=user, course=None)
@@ -119,3 +122,40 @@ def test_student_dashboard_counts_only_batch_assigned_courses():
     assert resp.data['cards']['enrolled_courses'] == 1
     assert len(resp.data['progress']) == 1
     assert resp.data['progress'][0]['course_title'] == 'Assigned Course'
+
+
+def test_student_dashboard_ignores_unassigned_historical_and_deleted_content():
+    org, course, module, (first, second) = make_org_course_with_nodes()
+    user = User.objects.create_user('active-learner@example.com', 'test')
+    role, _ = Role.objects.get_or_create(name='student')
+    membership = OrganizationMember.objects.create(organization=org, user=user, role=role)
+    batch = Batch.objects.create(
+        organization=org, name='Current', start_date=timezone.localdate(),
+        end_date=timezone.localdate() + timedelta(days=1),
+    )
+    batch.courses.add(course)
+    BatchStudent.objects.create(batch=batch, student=membership)
+
+    old = Course.objects.create(organization=org, title='Unassigned history', status='Published')
+    old_module = Module.objects.create(course=old, title='Old module')
+    old_node = Node.objects.create(module=old_module, title='Old node')
+    LearningMaterial.objects.create(node=old_node, content_type='Link')
+    second.learning_material.delete()
+    StudentNodeProgress.objects.bulk_create([
+        StudentNodeProgress(student=membership, node=first, status='Completed'),
+        StudentNodeProgress(student=membership, node=second, status='Completed'),
+        StudentNodeProgress(student=membership, node=old_node, status='Completed'),
+    ])
+
+    client = APIClient()
+    client.force_authenticate(user=user)
+    resp = client.get(reverse('student_dashboard', args=[org.id]))
+    assert resp.status_code == 200
+    assert resp.data['cards']['enrolled_courses'] == 1
+    assert resp.data['cards']['overall_completion_percentage'] == 100
+    assert resp.data['progress'] == [{
+        'course_id': course.id,
+        'course_title': course.title,
+        'completion_percentage': 100,
+    }]
+    assert resp.data['resume_learning_node_id'] == first.id

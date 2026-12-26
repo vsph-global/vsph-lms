@@ -12,6 +12,13 @@
  * WCAG AA); the `-light` tokens use the pastels as-is.
  */
 @theme {
+  /* VSPH brand palette — authoritative source: DESIGN.md (repository root). */
+  --color-vsph-navy: #00255A;         /* headings, primary buttons */
+  --color-vsph-core-blue: #0069C8;    /* links, focus rings, hover states */
+  --color-vsph-light-blue: #50C0E8;   /* accents, subtle highlights */
+  --color-vsph-grey: #F1F2F2;         /* page background, card borders */
+  /* white (#FFFFFF) and black (#000000) come from Tailwind's default tokens. */
+
   --color-brand-green: #ce3c71;       /* accent – deep #ffafcc */
   --color-brand-teal: #2f78bd;        /* primary – deep #a2d2ff */
   --color-brand-green-light: #ffc8dd;

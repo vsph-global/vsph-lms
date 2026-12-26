@@ -69,8 +69,6 @@ vi.mock('@/components/ui/BackButton', () => ({
   default: ({ label }: { label: string }) => <span data-testid="back-button">{label}</span>,
 }))
 
-vi.mock('@/assets/vsph-logo-white.webp', () => ({ default: 'logo.png' }))
-vi.mock('@/assets/vsph-mark.webp', () => ({ default: 'mark.png' }))
 
 import * as authApi from '@/lib/api/auth'
 import * as toastApi from '@/lib/toastApi'
@@ -290,23 +288,25 @@ describe('Login', () => {
     expect(inputs[1].type).toBe('password')
   })
 
-  it('shows warning when fields empty', async () => {
+  it('shows both inline errors when fields empty', async () => {
     const { container } = await renderLogin()
     const signInBtn = within(container).getByRole('button', { name: 'Sign in' })
     fireEvent.click(signInBtn)
     await waitFor(() => {
-      expect(toastApi.showToast).toHaveBeenCalledWith('Please enter email and password.', 'warning')
+      expect(within(container).getByText('Enter your email address.')).toBeVisible()
+      expect(within(container).getByText('Enter your password.')).toBeVisible()
     })
   })
 
-  it('shows warning when only email is filled', async () => {
+  it('shows only the password error when email is filled', async () => {
     const { container } = await renderLogin()
     const inputs = container.querySelectorAll('input')
     fireEvent.change(inputs[0], { target: { value: 'test@test.com' } })
     const signInBtn = within(container).getByRole('button', { name: 'Sign in' })
     fireEvent.click(signInBtn)
     await waitFor(() => {
-      expect(toastApi.showToast).toHaveBeenCalledWith('Please enter email and password.', 'warning')
+      expect(within(container).getByText('Enter your password.')).toBeVisible()
+      expect(within(container).queryByText('Enter your email address.')).not.toBeInTheDocument()
     })
   })
 
@@ -340,7 +340,7 @@ describe('Login', () => {
     })
   })
 
-  it('shows error toast when login fails', async () => {
+  it('shows a visible alert when login fails', async () => {
     vi.mocked(authApi.loginApi).mockRejectedValue(new Error('Invalid credentials'))
     const { container } = await renderLogin()
     const inputs = container.querySelectorAll('input')
@@ -348,7 +348,7 @@ describe('Login', () => {
     fireEvent.change(inputs[1], { target: { value: 'wrongpass' } })
     fireEvent.click(within(container).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => {
-      expect(toastApi.showToast).toHaveBeenCalledWith(expect.stringContaining('Invalid'), 'error')
+      expect(within(container).getByRole('alert')).toHaveTextContent('Invalid credentials')
     })
   })
 

@@ -1,0 +1,9 @@
+VSPH brand artwork
+
+The unchanged vector artwork in frontend/public/branding is sourced from
+ThunderKhan/vsph-leads, commit d6ce66494abba6b65b9b0e97e19ef551fdfae34c.
+The source files do not contain a copyright or general license notice.
+
+This notice records provenance. It grants no additional copyright or
+trademark permissions. The original rights remain with their holders;
+the Apache-2.0 license for application code does not grant trademark rights.

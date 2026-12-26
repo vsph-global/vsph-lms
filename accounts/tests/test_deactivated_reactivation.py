@@ -35,8 +35,10 @@ def _deactivated(email, status=User.STATUS_ACTIVE):
 @pytest.mark.parametrize("status", [User.STATUS_ACTIVE, User.STATUS_INACTIVE])
 def test_accept_invite_refuses_deactivated_user(status):
     u = _deactivated(f"stud-{status}@t.com", status)
+    token = _build_signed_token(u.email)
+    InviteToken.objects.create(user=u, token=token, expires_at=timezone.now() + timedelta(days=7))
     r = APIClient().post("/api/auth/accept-invite/",
-                         {"token": _build_signed_token(u.email), "password": NEW_PW}, format="json")
+                         {"token": token, "password": NEW_PW}, format="json")
     assert r.status_code == 400
     assert "access" not in r.data and "refresh" not in r.data
     u.refresh_from_db()
@@ -49,8 +51,10 @@ def test_accept_invite_still_activates_pending_invitee():
     u.is_active = False
     u.status = User.STATUS_PENDING
     u.save()
+    token = _build_signed_token(u.email)
+    InviteToken.objects.create(user=u, token=token, expires_at=timezone.now() + timedelta(days=7))
     r = APIClient().post("/api/auth/accept-invite/",
-                         {"token": _build_signed_token(u.email), "password": NEW_PW}, format="json")
+                         {"token": token, "password": NEW_PW}, format="json")
     assert r.status_code == 200
     u.refresh_from_db()
     assert u.is_active and u.status == User.STATUS_ACTIVE
@@ -61,6 +65,7 @@ def test_old_link_does_not_turn_deactivated_user_into_expired_invite():
     signer = TimestampSigner()
     with mock.patch("django.core.signing.time.time", return_value=0):
         token = signer.sign(f"{u.email}:x")
+    InviteToken.objects.create(user=u, token=token, expires_at=timezone.now() - timedelta(days=1))
     r = APIClient().get("/api/auth/verify-invite/", {"token": token})
     assert r.status_code == 400
     u.refresh_from_db()

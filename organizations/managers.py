@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-from django.db import models
+from django.db import models, transaction
 from lms_core.models import SoftDeleteQuerySet, SoftDeleteManager
 
 def _is_user_val(v, user_model):
@@ -60,6 +60,9 @@ def _resolve_remaining_parts_lookup(model, parts, remaining, v, org_member_model
             member_field_name = part
             attr_name = remaining[0]
             org_member_fields = {field.name for field in org_member_model._meta.get_fields()}
+            # A foreign key's concrete attribute (e.g. organization_id) is
+            # already a membership field, not an attribute of the global user.
+            org_member_fields.update(field.attname for field in org_member_model._meta.fields)
             if attr_name == 'user_id':
                 new_parts = prefix + [member_field_name, 'user', 'id'] + remaining[1:]
                 return '__'.join(new_parts), v
@@ -151,49 +154,78 @@ class TenantIsolatedQuerySet(SoftDeleteQuerySet):
 
     def _resolve_member(self, kwargs):
         from django.contrib.auth import get_user_model
-        from organizations.models import Organization
+        from organizations.models import OrganizationMember
         import uuid
+
         user_model = get_user_model()
-        
-        org = self._find_organization(kwargs)
-        if not org:
-            org = Organization.objects.first()
-            
-        for field in self.model._meta.get_fields():
-            if field.is_relation and field.related_model and field.related_model.__name__ == 'OrganizationMember':
-                field_name = field.name
-                val = kwargs.get(field_name)
-                val_id = kwargs.get(f"{field_name}_id")
-                
-                if val and isinstance(val, user_model):
-                    kwargs[field_name] = self._get_or_create_student_member(val, org)
-                elif val_id and isinstance(val_id, (str, uuid.UUID)):
-                    try:
-                        user = user_model.objects.get(id=val_id)
-                        kwargs[field_name] = self._get_or_create_student_member(user, org)
-                        del kwargs[f"{field_name}_id"]
-                    except user_model.DoesNotExist:
-                        pass
+        for field in self.model._meta.fields:
+            if field.related_model != OrganizationMember:
+                continue
+            field_name = field.name
+            val = kwargs.get(field_name)
+            val_id = kwargs.get(field.attname)
+            if val is None and val_id is None:
+                continue
+
+            # A membership UUID is already the real foreign key. Prefer it to
+            # the legacy global user UUID, which requires a resource tenant.
+            member = val if isinstance(val, OrganizationMember) else None
+            user = val if isinstance(val, user_model) else None
+            if val_id is not None and (member is not None or user is not None):
+                identifier = getattr(member, field.target_field.name) if member is not None else user.pk
+                if str(identifier) != str(val_id):
+                    raise ValueError("Conflicting member identifiers.")
+            if member is None and user is None and isinstance(val_id, (str, uuid.UUID)):
+                member = OrganizationMember.all_objects.filter(
+                    **{field.target_field.name: val_id}
+                ).first()
+                if member is None:
+                    user = user_model.objects.filter(id=val_id).first()
+
+            if member is None and user is None:
+                continue
+            org = self._find_organization(kwargs)
+            if user is not None:
+                if org is None:
+                    raise ValueError("Organization context is required to resolve a global user.")
+                kwargs[field_name] = self._get_or_create_student_member(user, org)
+                kwargs.pop(field.attname, None)
+            elif org is not None and member.organization_id != org.pk:
+                raise ValueError("Membership and resource must belong to the same organization.")
         return kwargs
 
     def _find_organization(self, kwargs):
-        resolvers = {
-            'batch': lambda obj: obj.organization,
-            'node': lambda obj: obj.module.course.organization,
-            'quiz': lambda obj: obj.course.organization if hasattr(obj, 'course') else obj.node.module.course.organization,
-            'task': lambda obj: obj.node.module.course.organization,
-            'assignment': lambda obj: obj.assessment.organization if hasattr(obj.assessment, 'organization') else obj.assessment.node.module.course.organization,
-            'assessment': lambda obj: obj.organization if hasattr(obj, 'organization') else obj.node.module.course.organization,
-            'course': lambda obj: obj.organization,
-            'organization': lambda obj: obj
+        # Only concrete resource relations can establish tenancy. Accept both
+        # related objects and their IDs, as Django's create APIs do.
+        paths = {
+            'batch': ('organization',),
+            'node': ('module', 'course', 'organization'),
+            'quiz': ('node', 'module', 'course', 'organization'),
+            'task': ('node', 'module', 'course', 'organization'),
+            'assessment': ('node', 'module', 'course', 'organization'),
+            'course': ('organization',),
+            'organization': (),
         }
-        for key, resolver in resolvers.items():
-            if key in kwargs:
-                try:
-                    return resolver(kwargs[key])
-                except AttributeError:
-                    pass
-        return None
+        organization = None
+        for key, path in paths.items():
+            resource = kwargs.get(key)
+            resource_id = kwargs.get(f"{key}_id")
+            if resource_id is not None:
+                field = self.model._meta.get_field(key)
+                related = field.related_model._default_manager.get(
+                    **{field.target_field.name: resource_id}
+                )
+                if resource is not None and resource.pk != related.pk:
+                    raise ValueError("Conflicting resource identifiers.")
+                resource = related
+            if resource is None:
+                continue
+            for attr in path:
+                resource = getattr(resource, attr)
+            if organization is not None and organization.pk != resource.pk:
+                raise ValueError("Resource relations must belong to the same organization.")
+            organization = resource
+        return organization
 
 class TenantIsolatedManager(SoftDeleteManager):
     def get_queryset(self):
@@ -269,36 +301,34 @@ class TenantIsolatedManyToManyManager:
 
     def _resolve_objs(self, objs, role_name='teacher'):
         from django.contrib.auth import get_user_model
-        from organizations.models import OrganizationMember, Role, Organization
+        from organizations.models import OrganizationMember, Role
         user_model = get_user_model()
-        
+
+        org = getattr(self.instance, 'organization', None)
+        if org is None:
+            raise ValueError("Organization context is required to assign a member.")
+
         resolved_objs = []
         role = None
         for obj in objs:
-            if not isinstance(obj, user_model):
-                resolved_objs.append(obj)
-                continue
-                
-            org = getattr(self.instance, 'organization', None)
-            if not org:
-                assessment = getattr(self.instance, 'assessment', None)
-                org = getattr(assessment, 'organization', None) if assessment else None
-            if not org:
-                org = Organization.objects.first()
-                
-            if not role:
-                role = Role.objects.filter(name=role_name).first()
-                
-            member, _ = OrganizationMember.objects.get_or_create(
-                user=obj,
-                organization=org,
-                defaults={'role': role}
-            )
+            if isinstance(obj, user_model):
+                if role is None:
+                    role = Role.objects.get(name=role_name)
+                member, _ = OrganizationMember.objects.get_or_create(
+                    user=obj,
+                    organization=org,
+                    defaults={'role': role}
+                )
+            else:
+                member = obj if isinstance(obj, OrganizationMember) else OrganizationMember.objects.get(pk=obj)
+            if member.organization_id != org.pk:
+                raise ValueError("Membership and resource must belong to the same organization.")
             resolved_objs.append(member)
         return resolved_objs
 
     def add(self, *objs, **kwargs):
-        return self.original_manager.add(*self._resolve_objs(objs), **kwargs)
+        with transaction.atomic():
+            return self.original_manager.add(*self._resolve_objs(objs), **kwargs)
 
     def remove(self, *objs, **kwargs):
         from django.contrib.auth import get_user_model
@@ -307,13 +337,16 @@ class TenantIsolatedManyToManyManager:
         resolved_objs = []
         for obj in objs:
             if isinstance(obj, user_model):
-                resolved_objs.extend(OrganizationMember.objects.filter(user=obj))
+                resolved_objs.extend(OrganizationMember.objects.filter(
+                    user=obj, organization_id=self.instance.organization_id
+                ))
             else:
                 resolved_objs.append(obj)
         return self.original_manager.remove(*resolved_objs, **kwargs)
 
     def set(self, objs, **kwargs):
-        return self.original_manager.set(self._resolve_objs(objs), **kwargs)
+        with transaction.atomic():
+            return self.original_manager.set(self._resolve_objs(objs), **kwargs)
 
 class TenantIsolatedManyToManyDescriptor:
     def __init__(self, original_descriptor):

@@ -84,3 +84,66 @@ class TestInactiveOrgPolicy:
         )
         assert response.status_code == status.HTTP_200_OK
 
+    def test_removed_membership_cannot_list_or_read_former_organization(self, setup_policy_test):
+        user = setup_policy_test["multi_user"]
+        removed_org = setup_policy_test["active_org"]
+        membership = OrganizationMember.objects.get(user=user, organization=removed_org)
+        retained_org = Organization.objects.create(
+            name="Retained Org", slug="retained-org", contact_email="retained@org.com"
+        )
+        OrganizationMember.objects.create(user=user, organization=retained_org, role=membership.role)
+
+        client = APIClient()
+        login = client.post(reverse("login"), {"email": user.email, "password": "password123"})
+        assert login.status_code == status.HTTP_200_OK
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
+        list_url = reverse("organization-list")
+        removed_url = reverse("organization-detail", kwargs={"pk": removed_org.pk})
+        retained_url = reverse("organization-detail", kwargs={"pk": retained_org.pk})
+
+        assert client.get(removed_url).status_code == status.HTTP_200_OK
+        membership.delete()
+        # Soft deletion does not clear is_active; the reverse join must check both.
+        deleted = OrganizationMember.all_objects.get(pk=membership.pk)
+        assert deleted.is_deleted and deleted.is_active
+
+        response = client.get(list_url)
+        assert response.status_code == status.HTTP_200_OK
+        assert {org["id"] for org in response.data["results"]} == {retained_org.pk}
+        assert client.get(removed_url).status_code == status.HTTP_404_NOT_FOUND
+        assert client.get(f"{removed_url}analytics/overview/").status_code == status.HTTP_404_NOT_FOUND
+        assert client.get(retained_url).status_code == status.HTTP_200_OK
+
+    def test_existing_token_cannot_access_newly_inactive_tenant(self, setup_policy_test):
+        user = setup_policy_test["active_org_admin"]
+        org = setup_policy_test["active_org"]
+        membership = OrganizationMember.objects.get(user=user, organization=org)
+        retained_org = Organization.objects.create(
+            name="Retained Org", slug="retained-org", contact_email="retained@org.com"
+        )
+        OrganizationMember.objects.create(user=user, organization=retained_org, role=membership.role)
+
+        client = APIClient()
+        login = client.post(reverse("login"), {"email": user.email, "password": "password123"})
+        assert login.status_code == status.HTTP_200_OK
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
+        staff_url = reverse("organization-staff-list", kwargs={"org_pk": org.pk})
+        members_url = reverse("organization-members-list", kwargs={"org_pk": org.pk})
+        retained_staff_url = reverse("organization-staff-list", kwargs={"org_pk": retained_org.pk})
+        assert client.get(staff_url).status_code == status.HTTP_200_OK
+        assert client.get(members_url).status_code == status.HTTP_200_OK
+
+        superadmin = APIClient()
+        superadmin.force_authenticate(setup_policy_test["super_admin"])
+        org_url = reverse("organization-detail", kwargs={"pk": org.pk})
+        response = superadmin.patch(org_url, {"is_active": False}, format="json")
+        assert response.status_code == status.HTTP_200_OK
+        membership.refresh_from_db()
+        assert membership.is_active  # Deactivation does not erase memberships.
+
+        assert client.get(staff_url).status_code == status.HTTP_403_FORBIDDEN
+        assert client.get(members_url).status_code == status.HTTP_403_FORBIDDEN
+        assert client.get(retained_staff_url).status_code == status.HTTP_200_OK
+        assert superadmin.get(org_url).status_code == status.HTTP_200_OK
+        assert superadmin.get(staff_url).status_code == status.HTTP_200_OK
+

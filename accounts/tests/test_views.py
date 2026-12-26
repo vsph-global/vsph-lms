@@ -4,7 +4,7 @@
 import pytest
 from datetime import timedelta
 
-from django.core.signing import TimestampSigner, SignatureExpired
+from django.core.signing import TimestampSigner
 from django.utils import timezone
 from unittest.mock import patch
 from rest_framework.test import APIClient, APIRequestFactory
@@ -347,15 +347,13 @@ def test_me_endpoint():
 @pytest.mark.django_db
 def test_accept_invite_expired_token():
     client = APIClient()
-    signer = TimestampSigner()
-    expired_token = signer.sign("expired@lms.com")
+    user = User.objects.create_user(email="expired@lms.com", is_active=False, status=User.STATUS_PENDING)
+    expired_token = TimestampSigner().sign(user.email)
+    InviteToken.objects.create(user=user, token=expired_token, expires_at=timezone.now() - timedelta(seconds=1))
 
-    try:
-        signer.unsign(expired_token, max_age=1)  # Simulate expiration
-    except SignatureExpired:
-        response = client.post("/api/auth/accept-invite/", {"token": expired_token, "password": NEW_VAL})
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.data["detail"] == "Invite link has expired."
+    response = client.post("/api/auth/accept-invite/", {"token": expired_token, "password": NEW_VAL})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.data["detail"] == "Your invitation has expired."
 
 
 @pytest.mark.django_db
@@ -374,6 +372,7 @@ def test_accept_invite_success():
         email="invite@lms.com", is_active=False, status=User.STATUS_PENDING, username="invite_user"
     )
     valid_token = signer.sign(user.email)
+    InviteToken.objects.create(user=user, token=valid_token, expires_at=timezone.now() + timedelta(days=7))
 
     response = client.post("/api/auth/accept-invite/", {"token": valid_token, "password": NEW_VAL})
     assert response.status_code == status.HTTP_200_OK
@@ -388,6 +387,7 @@ def test_reset_password_accepts_invite_token():
     signer = TimestampSigner()
     user = User.objects.create_user(email="invite-reset@lms.com", is_active=False, status=User.STATUS_PENDING, username="invite_reset_user")
     valid_token = signer.sign(user.email)
+    InviteToken.objects.create(user=user, token=valid_token, expires_at=timezone.now() + timedelta(days=7))
 
     response = client.post("/api/auth/reset-password/", {"token": valid_token, "password": NEW_VAL})
     assert response.status_code == status.HTTP_200_OK
@@ -413,6 +413,7 @@ def test_reset_password_with_inactive_organization_membership_returns_forbidden(
     OrganizationMember.objects.create(organization=org, user=user, role=role, is_active=True)
 
     valid_token = signer.sign(user.email)
+    InviteToken.objects.create(user=user, token=valid_token, expires_at=timezone.now() + timedelta(days=7))
     response = client.post("/api/auth/reset-password/", {"token": valid_token, "password": NEW_VAL})
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -570,7 +571,7 @@ def test_accept_invite_user_does_not_exist():
     # Hits the User.DoesNotExist except block
     response = client.post(reverse("accept_invite"), {"token": token, "password": NEW_VAL})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
-    assert response.data["detail"] == "User not found."
+    assert response.data["detail"] == "This link is no longer valid. Please request a fresh link."
 
 @pytest.mark.django_db
 def test_logout_missing_refresh_token():
@@ -599,4 +600,4 @@ def test_accept_invite_user_does_not_exist_extra():
     
     response = APIClient().post(reverse("accept_invite"), {"token": token, "password": NEW_VAL})
     assert response.status_code == 400
-    assert response.data["detail"] == "User not found."
+    assert response.data["detail"] == "This link is no longer valid. Please request a fresh link."

@@ -56,6 +56,7 @@ class UserSerializer(serializers.ModelSerializer):
             memberships = obj.organization_memberships.select_related("role", "organization").prefetch_related("roles").filter(
                 is_active=True,
                 organization__is_active=True,
+                organization__is_deleted=False,
             )
             for org_member in memberships:
                 if org_member.role:
@@ -112,6 +113,7 @@ class UserSerializer(serializers.ModelSerializer):
         memberships = obj.organization_memberships.select_related("organization", "role").prefetch_related("roles").filter(
             is_active=True,
             organization__is_active=True,
+            organization__is_deleted=False,
         )
 
         org_map = self._build_org_map(memberships)
@@ -210,7 +212,7 @@ class UserInviteSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         validated_data.pop("role_id")
-        organization_id = validated_data.pop("organization_id", None)
+        validated_data.pop("organization_id", None)
         role = validated_data.pop("_resolved_role")
 
         user = User(**validated_data)
@@ -220,9 +222,8 @@ class UserInviteSerializer(serializers.ModelSerializer):
         user.status = User.STATUS_PENDING
         user.save()
         
-        # Temporarily store to be processed by the view
+        # Preserve the resolved role on the returned instance for compatibility.
         user._assigned_role = role
-        user._assigned_organization_id = organization_id
         return user
 
 
@@ -330,7 +331,7 @@ class AcceptInviteSerializer(serializers.Serializer):
 
 class ResetPasswordSerializer(serializers.Serializer):
     """
-    Accepts the signed token from the password reset link and sets a new passwordss.
+    Accepts the signed token from the password reset link and sets a new password.
     """
 
     token = serializers.CharField()

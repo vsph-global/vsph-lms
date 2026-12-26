@@ -23,6 +23,27 @@ path = [
 SPDX-FileCopyrightText = "2026 Pace Wisdom Solutions Pvt. Ltd."
 SPDX-License-Identifier = "Apache-2.0"
 
+# Imported agent skills retain the licenses declared by their upstream skill
+# packages. The skill-specific paths below override the Apache-2.0 default.
+[[annotations]]
+path = ".agents/skills/**"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = [
+    ".agents/skills/01-design/hue/**",
+    ".agents/skills/02-anti-slop/hallmark/**",
+    ".agents/skills/18-devops/vercel-deploy/**",
+]
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ".agents/skills/04-motion/motion-web/**"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "CC-BY-NC-4.0"
+
 # Brand logos are trademarks of their respective owners and are not licensed
 # under Apache-2.0 (see section 6 of the license).
 [[annotations]]
@@ -39,6 +60,17 @@ path = [
 ]
 SPDX-FileCopyrightText = "2026 Pace Wisdom Solutions Pvt. Ltd."
 SPDX-License-Identifier = "LicenseRef-PaceWisdom-Trademark"
+
+# Existing VSPH vector artwork (unmodified), from the Leads project:
+# https://github.com/ThunderKhan/vsph-leads/tree/d6ce66494abba6b65b9b0e97e19ef551fdfae34c/frontend/public/branding
+# The source SVGs carry no affirmative copyright notice or general license.
+[[annotations]]
+path = [
+    "frontend/public/branding/vsph-logo.svg",
+    "frontend/public/branding/vsph-mark.svg",
+]
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "LicenseRef-VSPH-Brand"
 
 # Written by the Flutter tool, not by this project: the plugin registrants are
 # regenerated on every build, and these are the template's own icons — the

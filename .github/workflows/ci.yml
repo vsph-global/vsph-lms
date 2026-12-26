@@ -32,9 +32,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       # Test-only values. The test suite swaps in an in-memory cache and
-      # Celery broker, so Redis does not need to be running.
+      # Celery broker; the separate integration step uses the Redis service.
       SECRET_KEY: ci-only-insecure-secret-key
       DEBUG: "False"
       # Tests call tenant subdomains such as active-org.localhost.
@@ -60,6 +68,15 @@ jobs:
           pip install -r requirements.txt "pytest>=9.0.2,<10" "pytest-django>=4.12.0,<5" "pytest-cov>=7.0.0,<8"
       - name: Run tests
         run: python -m pytest -p no:cacheprovider
+      - name: Verify actual assignment worker
+        env:
+          RUN_LOCAL_BROKER_INTEGRATION: "1"
+          CELERY_BROKER_URL: redis://localhost:6379/0
+          USE_AWS_SECRETS: "False"
+          USE_S3: "False"
+          AWS_EC2_METADATA_DISABLED: "true"
+          EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+        run: python -m pytest -o addopts="" -p no:cacheprovider lms_core/tests/test_real_assignment_worker.py
 
   backend-lint:
     name: Backend lint

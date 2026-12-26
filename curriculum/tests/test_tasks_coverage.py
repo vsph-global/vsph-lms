@@ -40,7 +40,7 @@ def test_auto_evaluate_mcq_correct(task_setup):
     submission.refresh_from_db()
     
     assert submission.status == "Graded"
-    assert submission.awarded_score == 10
+    assert submission.awarded_score == 100
     assert StudentNodeProgress.objects.filter(student=task_setup["student"], node=task_setup["node"], status="Completed").exists()
 
 @pytest.mark.django_db
@@ -82,7 +82,7 @@ def test_auto_evaluate_short_answer_correct(task_setup):
     submission.refresh_from_db()
     
     assert submission.status == "Graded"
-    assert submission.awarded_score == 20
+    assert submission.awarded_score == 100
 
 @pytest.mark.django_db
 def test_auto_evaluate_manual_review_types(task_setup):

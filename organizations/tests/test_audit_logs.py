@@ -62,3 +62,38 @@ def test_audit_logs_require_org_admin(audit_setup):
     client.force_authenticate(audit_setup["teacher"])
     res = client.get(f"/api/organizations/{org.id}/audit-logs/")
     assert res.status_code == status.HTTP_403_FORBIDDEN
+
+
+@pytest.mark.django_db
+def test_resource_audit_attribution_does_not_guess_actor_membership(audit_setup):
+    from django.http import HttpResponse
+    from django.test import RequestFactory
+
+    from curriculum.models import Course, Module, Node, Quiz
+    from organizations.middleware import AuditLogMiddleware
+
+    first_org = audit_setup["org"]
+    actor = audit_setup["teacher"]
+    second_org = Organization.objects.create(name="Second Audit Org", slug="second-audit-org")
+    teacher_role = Role.objects.get(name="teacher")
+    OrganizationMember.objects.create(user=actor, organization=second_org, role=teacher_role)
+    course = Course.objects.create(organization=second_org, title="Second Course")
+    module = Module.objects.create(course=course, title="Module")
+    node = Node.objects.create(module=module, title="Node")
+    quiz = Quiz.objects.create(node=node, name="Quiz")
+
+    middleware = AuditLogMiddleware(lambda request: HttpResponse(status=200))
+    factory = RequestFactory()
+    for path, expected_org in [
+        (f"/api/nodes/{node.pk}/complete/", second_org.pk),
+        (f"/api/quizzes/{quiz.pk}/submit/", second_org.pk),
+        ("/api/auth/logout/", None),
+        (f"/api/nodes/{node.pk + 10000}/complete/", None),
+        (f"/api/organizations/{first_org.pk}/members/", first_org.pk),
+    ]:
+        request = factory.post(path)
+        request.user = actor
+        middleware(request)
+        log = AuditLog.objects.get(path=path)
+        assert log.organization_id == expected_org
+        assert log.user_id == actor.pk

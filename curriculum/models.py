@@ -267,6 +267,18 @@ class QuizSubmission(SoftDeleteMixin):
     attempt_number = models.IntegerField(default=1)
     submitted_at = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["student", "quiz", "attempt_number"],
+                name="unique_quiz_attempt_per_student",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attempt_number__gte=1),
+                name="quiz_attempt_number_positive",
+            ),
+        ]
+
     def __str__(self):
         return f"Quiz Submission by {self.student.email} for {self.quiz.name} - {self.status}"
 

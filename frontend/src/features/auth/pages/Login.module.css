@@ -1,0 +1,313 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.page {
+  --gutter: clamp(12px, 2vw, 28px);
+  --panel-radius: 16px;
+  display: grid;
+  min-height: 100%;
+  min-height: 100svh;
+  place-items: center;
+  padding: var(--gutter);
+  background: var(--color-vsph-grey);
+}
+
+.composition {
+  display: grid;
+  width: 100%;
+  max-width: 32rem;
+  min-width: 0;
+  grid-template-areas:
+    "art"
+    "form";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  border: 1px solid var(--color-vsph-grey);
+  border-radius: var(--panel-radius);
+  background: white;
+  box-shadow: 2px 4px 12px rgb(0 0 0 / 8%);
+}
+
+.panel {
+  min-width: 0;
+}
+
+.formPane {
+  grid-area: form;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.formContent {
+  width: 100%;
+  max-width: 24rem;
+  min-width: 0;
+}
+
+.brandLogo {
+  padding: 0;
+}
+
+.title {
+  font-size: clamp(1.875rem, 8.2vw, 2rem);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+}
+
+.artwork {
+  --art-radius: calc(var(--panel-radius) - 1px);
+  grid-area: art;
+  position: relative;
+  isolation: isolate;
+  min-height: 148px;
+  min-height: clamp(124px, 20svh, 176px);
+  border-radius: var(--art-radius) var(--art-radius) 0 0;
+  overflow: hidden;
+  background: var(--color-vsph-navy);
+}
+
+/* The workspace identity is real text over a quiet, phase-independent scrim. */
+.artIdentity {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  padding: 18px 20px 12px;
+  color: white;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  background: linear-gradient(180deg, rgb(3 9 24 / 96%), rgb(3 9 24 / 85%));
+}
+
+.artIdentity::after {
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 32px;
+  content: "";
+  pointer-events: none;
+  background: linear-gradient(180deg, rgb(3 9 24 / 85%), transparent);
+}
+
+@supports (corner-shape: squircle) {
+  .composition {
+    border-radius: calc(var(--panel-radius) * 1.840896415);
+    corner-shape: squircle;
+  }
+
+  .artwork {
+    border-radius: calc(var(--art-radius) * 1.840896415)
+      calc(var(--art-radius) * 1.840896415) 0 0;
+    corner-shape: squircle;
+  }
+}
+
+.form {
+  display: grid;
+  gap: 8px;
+}
+
+/* Match the visible label baselines without shrinking the recovery link's hit area. */
+.fieldLabel,
+.recoveryLink {
+  display: flex;
+  min-height: 44px;
+  align-items: flex-end;
+  padding-bottom: 4px;
+  line-height: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.input {
+  border: 1px solid rgb(0 37 90 / 50%);
+  border-color: color-mix(in srgb, var(--color-vsph-navy) 50%, white);
+}
+
+.input[aria-invalid="true"] {
+  border-color: #b91c1c;
+}
+
+.form :is(button, input, a):focus-visible,
+.roleDialog :is(button, a):focus-visible {
+  outline: 2px solid var(--color-vsph-core-blue);
+  outline-offset: 2px;
+}
+
+.passwordField {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas:
+    "label recovery"
+    "input input";
+  gap: 6px 8px;
+  align-items: end;
+}
+
+.passwordField > label {
+  grid-area: label;
+  overflow-wrap: anywhere;
+}
+
+.passwordInput {
+  grid-area: input;
+  min-width: 0;
+}
+
+.recoveryLink {
+  grid-area: recovery;
+  justify-self: end;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fieldError,
+.formError {
+  color: #991b1b;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Keep live regions mounted but out of the layout while empty. */
+.fieldError:empty,
+.formError:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.passwordError {
+  grid-column: 1 / -1;
+  grid-row: 3;
+}
+
+.submitGroup {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.formError:not(:empty) {
+  border: 1px solid #b91c1c;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fef2f2;
+}
+
+.submitButton:not([aria-disabled="true"]):hover {
+  background: var(--color-vsph-core-blue);
+}
+
+.submitButton[aria-disabled="true"] {
+  cursor: wait;
+  background: var(--color-vsph-navy);
+}
+
+@media (min-width: 960px) {
+  .composition {
+    max-width: 1220px;
+    grid-template-areas: "art form";
+    /* A preferred height, not a fixed cap: validation, zoom and short
+       viewports can grow the whole equal-height composition naturally. */
+    grid-template-rows: minmax(min-content, min(720px, 84svh));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: clamp(16px, 1.5vw, 24px);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .panel {
+    border-radius: var(--panel-radius);
+  }
+
+  .formPane {
+    padding: clamp(28px, 3vw, 48px);
+    border: 1px solid var(--color-vsph-grey);
+    background: white;
+    box-shadow: 2px 4px 12px rgb(0 0 0 / 8%);
+  }
+
+  .title {
+    font-size: 2.25rem;
+  }
+
+  .artwork {
+    min-height: 0;
+  }
+
+  .artIdentity {
+    padding: 24px 28px 16px;
+    font-size: 0.9375rem;
+  }
+
+  @supports (corner-shape: squircle) {
+    .panel {
+      border-radius: calc(var(--panel-radius) * 1.840896415);
+      corner-shape: squircle;
+    }
+  }
+}
+
+@media (max-width: 350px) {
+  .formPane {
+    padding: 20px;
+  }
+}
+
+@media (max-width: 600px) {
+  .page {
+    align-items: start;
+    padding-block-start: clamp(16px, 5svh, 40px);
+  }
+}
+
+@media (max-width: 959px) and (max-height: 620px) {
+  .artwork {
+    min-height: 96px;
+  }
+
+  .page {
+    padding-block-start: var(--gutter);
+  }
+}
+
+@media (forced-colors: active) {
+  .form :is(button, input, a):focus-visible,
+  .roleDialog :is(button, a):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .fieldError,
+  .formError {
+    color: CanvasText;
+  }
+
+  .artIdentity {
+    background: Canvas;
+    color: CanvasText;
+  }
+}
+
+.roleDialog button[aria-label="Close"] {
+  display: grid;
+  min-width: 44px;
+  min-height: 44px;
+  place-items: center;
+  color: var(--color-vsph-navy);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roleDialog :global(.animate-slide-down) {
+    animation: none;
+  }
+}

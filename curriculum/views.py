@@ -28,6 +28,7 @@ from .models import (
     DiscussionThread, DiscussionReply,
 )
 from .permissions import IsCourseAdminOrTeacher
+from .completion import node_requirements, reconcile_node_completion
 from .serializers import (
     CourseSerializer, ModuleSerializer, ChapterSerializer, NodeSerializer,
     LearningMaterialSerializer, TaskSerializer,
@@ -1739,22 +1740,30 @@ class AssignmentSubmissionAPIView(APIView):
         if member is None:
             return Response({'detail': MSG_ONLY_LEARNERS_SUBMIT}, status=status.HTTP_403_FORBIDDEN)
 
-        attempts = assessment.submissions.filter(student=member).count()
-        if attempts >= assessment.max_attempts:
-            return Response({'detail': 'Max attempts reached.'}, status=status.HTTP_403_FORBIDDEN)
+        if not hasattr(request.data, 'get') or not isinstance(request.data.get('payload', {}), dict):
+            return Response({'detail': 'Payload must be an object.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        submission = AssignmentSubmission.objects.create(
-            assessment=assessment,
-            student=member,
-            payload=request.data.get('payload', {}),
-            status='Pending'
-        )
+        with transaction.atomic():
+            # Serialize attempt counting so concurrent submissions cannot exceed max_attempts.
+            assessment = get_object_or_404(Assessment.objects.select_for_update(), pk=assessment.pk)
+            attempts = assessment.submissions.filter(student=member).count()
+            if attempts >= assessment.max_attempts:
+                return Response({'detail': 'Max attempts reached.'}, status=status.HTTP_403_FORBIDDEN)
 
-        try:
-            from .tasks import process_assignment_submission
-            process_assignment_submission.delay(submission.id)
-        except Exception:
-            pass
+            submission = AssignmentSubmission.objects.create(
+                assessment=assessment,
+                student=member,
+                payload=request.data.get('payload', {}),
+                status='Pending'
+            )
+
+            def dispatch():
+                from .tasks import enqueue_assignment_submission
+                enqueue_assignment_submission(submission.id)
+
+            # A worker must never observe an uncommitted row. A failed dispatch
+            # leaves a durable Pending row for recover_pending_assignments.
+            transaction.on_commit(dispatch, robust=True)
 
         return Response({'detail': 'Submission accepted.'}, status=status.HTTP_202_ACCEPTED)
 
@@ -1773,7 +1782,9 @@ class TeacherTaskReviewAPIView(APIView):
         submission = get_object_or_404(
             TaskSubmission,
             id=submission_id,
-            task__node__module__course__organization_id=org_id
+            task__node__module__course__organization_id=org_id,
+            task__is_deleted=False,
+            task__node__is_deleted=False,
         )
         self.check_object_permissions(request, submission.task.node)
 
@@ -1782,35 +1793,20 @@ class TeacherTaskReviewAPIView(APIView):
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
         data = serializer.validated_data
-        decision = data['decision'] # Approved or Rejected
+        with transaction.atomic():
+            member = OrganizationMember.all_objects.select_for_update().get(pk=submission.student.pk)
+            submission = get_object_or_404(TaskSubmission.objects.select_for_update(), pk=submission.pk)
+            if member.organization_id != submission.task.node.module.course.organization_id:
+                return Response({'detail': PERMISSION_DENIED_MESSAGE}, status=status.HTTP_403_FORBIDDEN)
+            submission.status = data['decision']
+            if 'awarded_score' in data:
+                submission.awarded_score = data['awarded_score']
+            if 'feedback' in data:
+                submission.feedback = data['feedback']
 
-        submission.status = decision
-        if 'awarded_score' in data:
-            submission.awarded_score = data['awarded_score']
-        if 'feedback' in data:
-            submission.feedback = data['feedback']
-
-        submission.graded_at = timezone.now()
-        submission.save()
-
-        # If approved, check if we need to update node progress
-        if decision == 'Approved':
-            StudentNodeProgress.objects.update_or_create(
-                student=submission.student,
-                node=submission.task.node,
-                defaults={'status': 'Completed'}
-            )
-            try:
-                from gamification.utils import get_or_create_course_certificate
-                course = submission.task.node.module.course
-                student_user = submission.student.user if hasattr(submission.student, 'user') else submission.student
-                get_or_create_course_certificate(
-                    user=student_user,
-                    course=course,
-                    organization=course.organization
-                )
-            except Exception:
-                pass
+            submission.graded_at = timezone.now()
+            submission.save()
+            reconcile_node_completion(member, submission.task.node)
 
         return Response(TaskSubmissionSerializer(submission, context={'request': request}).data)
 
@@ -1856,51 +1852,7 @@ class RoadmapRetrieveAPIView(APIView):
 class CompleteNodeAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def _check_assessment_passed(self, node, user):
-        if not hasattr(node, 'assessment'):
-            return True
-        assessment = node.assessment
-        submissions = AssignmentSubmission.objects.filter(
-            Q(student=user) | Q(student__user=user),
-            assessment=assessment
-        )
-        for sub in submissions:
-            passing_score = assessment.passing_score_percentage or 0
-            if sub.status == 'Graded' and sub.awarded_score is not None and sub.awarded_score >= passing_score:
-                return True
-        return False
-
-    def _check_task_approved(self, node, user):
-        task = getattr(node, 'task', None)
-        if task is None or task.is_deleted:
-            return True
-        return TaskSubmission.objects.filter(
-            Q(student=user) | Q(student__user=user),
-            task=task,
-            status__in=['Approved', 'Graded']
-        ).exists()
-
-    def _check_quizzes_passed(self, node, user):
-        for quiz in node.quizzes.all():
-            passed = QuizSubmission.objects.filter(
-                Q(student=user) | Q(student__user=user),
-                quiz=quiz,
-                status='Passed'
-            ).exists()
-            if not passed:
-                return False
-        return True
-
-    def _unmet_requirement_detail(self, node, user):
-        """Return an error message for the first requirement the student has not met, or None."""
-        if not self._check_assessment_passed(node, user):
-            return 'Cannot complete node with pending assessment.'
-        if not self._check_task_approved(node, user):
-            return 'Cannot complete node until the task submission is approved.'
-        if not self._check_quizzes_passed(node, user):
-            return 'Cannot complete node until all quizzes are passed.'
-        return None
-
+    @transaction.atomic
     def post(self, request, node_id):
         node = get_object_or_404(Node, id=node_id)
 
@@ -1908,19 +1860,7 @@ class CompleteNodeAPIView(APIView):
         if error_response is not None:
             return Response(error_response, status=status.HTTP_403_FORBIDDEN)
 
-        unmet_detail = self._unmet_requirement_detail(node, request.user)
-        if unmet_detail:
-            return Response({'detail': unmet_detail}, status=status.HTTP_400_BAD_REQUEST)
-
-        if StudentNodeProgress.objects.filter(
-            Q(student=request.user) | Q(student__user=request.user),
-            node=node,
-            status='Completed'
-        ).exists():
-            return Response({'message': 'Node marked as completed.'})
-
-        from organizations.models import OrganizationMember
-        membership = OrganizationMember.objects.filter(
+        membership = OrganizationMember.objects.select_for_update().filter(
             user=request.user,
             organization=node.module.course.organization,
             is_active=True
@@ -1928,12 +1868,9 @@ class CompleteNodeAPIView(APIView):
         if not membership:
             return Response({'detail': 'Organization membership not found.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        progress, _ = StudentNodeProgress.objects.get_or_create(
-            student=membership,
-            node=node
-        )
-        progress.status = 'Completed'
-        progress.save()
+        if not reconcile_node_completion(membership, node, manual=True):
+            _, detail = node_requirements(membership, node)
+            return Response({'detail': detail}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response({'message': 'Node marked as completed.'})
 
@@ -1962,7 +1899,10 @@ class TaskSubmissionAPIView(APIView):
 
         serializer = TaskSubmissionSerializer(data=request.data, context={'request': request})
         if serializer.is_valid():
-            serializer.save(student=member, task=node.task)
+            with transaction.atomic():
+                member = get_object_or_404(OrganizationMember.objects.select_for_update(), pk=member.pk, is_active=True)
+                serializer.save(student=member, task=node.task)
+                reconcile_node_completion(member, node)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -2013,18 +1953,33 @@ class StudentTaskResultAPIView(APIView):
 
 @extend_schema(tags=['Courses'])
 class TeacherTaskSubmissionsAPIView(APIView):
-    permission_classes = [IsOrgAdminOrTeacher]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         summary="Teacher: List All Student Submissions for a Task",
         responses={200: TaskSubmissionSerializer(many=True)}
     )
     def get(self, request, node_id):
-        node = get_object_or_404(Node, id=node_id)
+        node = get_object_or_404(
+            Node.objects.select_related('module__course__organization'),
+            id=node_id,
+            module__is_deleted=False,
+            module__course__is_deleted=False,
+            module__course__organization__is_deleted=False,
+        )
+        permission = IsCourseAdminOrTeacher()
+        if (
+            (not request.user.is_superuser and not node.module.course.organization.is_active)
+            or not permission.has_object_permission(request, self, node)
+        ):
+            self.permission_denied(request)
         if not hasattr(node, 'task'):
             return Response({'error': ERROR_NODE_NO_TASK}, status=status.HTTP_400_BAD_REQUEST)
             
-        submissions = TaskSubmission.objects.filter(task=node.task).select_related('student').order_by('-submitted_at')
+        submissions = TaskSubmission.objects.filter(
+            task=node.task,
+            student__organization_id=node.module.course.organization_id,
+        ).select_related('student').order_by('-submitted_at')
         serializer = TaskSubmissionSerializer(submissions, many=True, context={'request': request})
         return Response(serializer.data)
 

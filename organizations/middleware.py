@@ -5,9 +5,11 @@ import re
 
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
-from .models import AuditLog, Organization, OrganizationMember
+from .models import AuditLog, Organization
 
 ORG_PATH_RE = re.compile(r"^/api/organizations/(\d+)/")
+NODE_PATH_RE = re.compile(r"^/api/nodes/(\d+)/")
+QUIZ_PATH_RE = re.compile(r"^/api/quizzes/(\d+)/")
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 SKIP_PREFIXES = ("/api/schema", "/api/docs", "/api/redoc")
 ACTION_BY_METHOD = {"POST": "Created", "PUT": "Updated", "PATCH": "Updated", "DELETE": "Deleted"}
@@ -44,15 +46,7 @@ class AuditLogMiddleware:
         if not (user and user.is_authenticated):
             return
 
-        match = ORG_PATH_RE.match(request.path)
-        org_id = int(match.group(1)) if match else None
-        if org_id is None and not user.is_superuser:
-            membership = OrganizationMember.objects.filter(
-                user=user, is_active=True
-            ).select_related("organization").first()
-            org_id = membership.organization_id if membership else None
-        elif org_id is not None and not Organization.objects.filter(id=org_id).exists():
-            org_id = None
+        org_id = self._organization_id(request.path)
 
         forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
         ip_address = forwarded.split(",")[0].strip() if forwarded else request.META.get("REMOTE_ADDR", "")
@@ -67,3 +61,26 @@ class AuditLogMiddleware:
             status_code=getattr(response, "status_code", 0) or 0,
             ip_address=(ip_address or "")[:64],
         )
+
+    @staticmethod
+    def _organization_id(path):
+        """Resolve the affected tenant, never an arbitrary actor membership."""
+        from curriculum.models import Node, Quiz
+
+        match = ORG_PATH_RE.match(path)
+        if match:
+            org_id = int(match.group(1))
+            return org_id if Organization.objects.filter(id=org_id).exists() else None
+        match = NODE_PATH_RE.match(path)
+        if match:
+            return Node.objects.filter(pk=int(match.group(1))).values_list(
+                "module__course__organization_id", flat=True
+            ).first()
+        match = QUIZ_PATH_RE.match(path)
+        if match:
+            return Quiz.objects.filter(pk=int(match.group(1))).values_list(
+                "node__module__course__organization_id", flat=True
+            ).first()
+        # Login, profile changes, refresh/logout and other global operations
+        # have no resource tenant. Keep them in the platform audit trail only.
+        return None

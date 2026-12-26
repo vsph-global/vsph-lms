@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
 // SPDX-License-Identifier: Apache-2.0
 
-import logo from '@/assets/vsph-logo-white.webp'
-import mark from '@/assets/vsph-mark.webp'
+// Existing VSPH vector artwork from the Leads project (unmodified).
+const logo = '/branding/vsph-logo.svg'
+const mark = '/branding/vsph-mark.svg'
 
-export const APP_NAME = 'TutorLoom'
+export const APP_NAME = 'VSPH LMS'
 
 const SIZES = {
   sm: { logo: 'h-7', box: 'px-2.5 py-1.5' },
@@ -19,20 +20,20 @@ interface BrandLogoProps {
   className?: string
 }
 
-/** Platform logo: the VSPH wordmark on a dark badge so the white lettering stays legible. */
+/** Platform logo: transparent, navy-lettered VSPH artwork on existing light surfaces. */
 export default function BrandLogo({ size = 'md', iconOnly = false, className = '' }: Readonly<BrandLogoProps>) {
   if (iconOnly) {
     return (
-      <span className={`inline-flex items-center justify-center rounded-lg bg-slate-900 p-1.5 ${className}`}>
-        <img src={mark} alt="VSPH" className="h-7 w-7 object-contain" />
+      <span className={`inline-flex items-center justify-center select-none p-1.5 ${className}`}>
+        <img src={mark} alt="VSPH" draggable={false} className="h-7 w-7 object-contain select-none [-webkit-user-drag:none]" />
       </span>
     )
   }
 
   const s = SIZES[size]
   return (
-    <span className={`inline-flex items-center justify-center rounded-xl bg-slate-900 ${s.box} ${className}`}>
-      <img src={logo} alt="VSPH" className={`${s.logo} w-auto object-contain`} />
+    <span className={`inline-flex items-center justify-center select-none ${s.box} ${className}`}>
+      <img src={logo} alt="VSPH" draggable={false} className={`${s.logo} w-auto object-contain select-none [-webkit-user-drag:none]`} />
     </span>
   )
 }

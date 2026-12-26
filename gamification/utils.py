@@ -1,83 +1,72 @@
 # SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
+from django.db import transaction
 from django.db.models import Q
-from curriculum.models import Node, Task, TaskSubmission, StudentNodeProgress
+from curriculum.completion import node_requirements
+from curriculum.models import Node, StudentNodeProgress
+from organizations.models import OrganizationMember
 from gamification.models import Certificate, CertificateTemplate
 
 
 def is_course_completed_for_student(user, course):
-    """
-    Evaluates whether a student has completed a course.
-    Requirements:
-    1. The course must contain completable nodes (nodes with learning material, task, assessment, or quiz).
-    2. Every Task in the course must have an Approved or Graded submission by this student.
-    3. Every interactive node in the course must have a StudentNodeProgress record with status='Completed'.
-    """
-    # Nodes with actual interactive content
-    nodes_with_content = Node.objects.filter(
-        module__course=course,
-        module__is_deleted=False,
-        is_deleted=False
-    ).filter(
-        Q(learning_material__isnull=False) |
-        Q(task__isnull=False) |
-        Q(assessment__isnull=False) |
-        Q(quizzes__isnull=False)
-    ).distinct()
+    """Check actual requirements and progress for the course's own membership."""
+    member = OrganizationMember.objects.filter(user=user, organization=course.organization).first()
+    if member is None:
+        return False, "No membership in the course organization."
+    return _course_completion(member, course)
 
-    total_nodes_count = nodes_with_content.count()
-    if total_nodes_count == 0:
+
+def _course_completion(member, course):
+    nodes = Node.objects.filter(
+        module__course=course, module__is_deleted=False,
+    ).filter(Q(chapter__isnull=True) | Q(chapter__is_deleted=False)).filter(
+        Q(learning_material__is_deleted=False, learning_material__isnull=False) |
+        Q(task__is_deleted=False, task__isnull=False) |
+        Q(assessment__is_deleted=False, assessment__isnull=False) |
+        Q(quizzes__is_deleted=False, quizzes__isnull=False)
+    ).distinct()
+    if not nodes.exists():
         return False, "Course has no completable modules or nodes."
 
-    # Verify all tasks have approved or graded submissions
-    tasks = Task.objects.filter(node__in=nodes_with_content, is_deleted=False)
-    for task in tasks:
-        submission = TaskSubmission.objects.filter(
-            Q(student__user=user) | Q(student=user),
-            task=task,
-            is_deleted=False
-        ).order_by('-submitted_at').first()
+    completed = set(StudentNodeProgress.objects.filter(
+        student=member, node__in=nodes, status="Completed",
+    ).values_list("node_id", flat=True))
 
-        if not submission:
-            return False, f"Task '{task.title}' has not been submitted."
-        if submission.status not in ['Approved', 'Graded']:
-            return False, f"Task '{task.title}' is pending trainer review."
+    remaining = 0
+    for node in nodes:
+        _, unmet = node_requirements(member, node)
+        if unmet:
+            return False, unmet
+        if node.id not in completed:
+            remaining += 1
 
-    # Check student node progress records
-    completed_nodes_count = StudentNodeProgress.objects.filter(
-        Q(student__user=user) | Q(student=user),
-        node__in=nodes_with_content,
-        status='Completed',
-        is_deleted=False
-    ).values('node_id').distinct().count()
-
-    if completed_nodes_count < total_nodes_count:
-        remaining = total_nodes_count - completed_nodes_count
+    if remaining:
         return False, f"{remaining} item(s) remaining to complete in this course."
-
     return True, "Course is fully completed."
 
 
+@transaction.atomic
 def get_or_create_course_certificate(user, course, organization=None):
-    """
-    Retrieves or generates a certificate for the student upon course completion.
-    Returns (certificate, created, message/reason).
-    """
+    """Return (certificate, created, reason); never issue a new invalid credential."""
     if organization is None:
         organization = course.organization
+    if organization.pk != course.organization_id:
+        return None, False, "Course and organization do not match."
 
-    # Check if certificate already exists
-    existing = Certificate.objects.filter(
-        student=user,
-        course=course,
-        is_deleted=False
-    ).first()
+    # Existing credentials are historical records. Do not revoke them merely
+    # because someone subsequently edits or adds course requirements.
+    existing = Certificate.objects.filter(student=user, course=course, organization=organization).first()
     if existing:
         return existing, False, None
 
-    # Check eligibility
-    is_completed, reason = is_course_completed_for_student(user, course)
+    member = OrganizationMember.objects.select_for_update().filter(
+        user=user, organization=organization
+    ).first()
+    if not member:
+        return None, False, "No membership in the course organization."
+
+    is_completed, reason = _course_completion(member, course)
     if not is_completed:
         return None, False, reason
 

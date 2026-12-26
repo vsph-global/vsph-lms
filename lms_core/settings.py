@@ -293,6 +293,10 @@ else:
     }
 
 
+# Password reset links retain their existing seven-day lifetime; Django's
+# password-bound reset token generator uses this timeout.
+PASSWORD_RESET_TIMEOUT = 7 * 24 * 60 * 60
+
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators
 

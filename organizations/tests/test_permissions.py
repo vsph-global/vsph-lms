@@ -127,3 +127,47 @@ def test_permission_classes_allow_superuser_and_org_id_variants():
     assert IsOrgAdminOrTeacher().has_permission(req, make_view_with_kwargs(org_id=999))
     assert IsOrgAdmin().has_permission(req, make_view_with_kwargs(org_id=999))
     assert IsOrgAdminOrTeacherOrEnrolledStudent().has_permission(req, make_view_with_kwargs(org_pk=999, batch_pk=999))
+
+
+@pytest.mark.parametrize("org_change", [{"is_active": False}, {"is_deleted": True}])
+def test_org_permissions_require_active_undeleted_organization(org_change):
+    org = Organization.objects.create(name="Closed Org", contact_email="closed@org.com")
+    admin_role, _ = Role.objects.get_or_create(name="org_admin")
+    teacher_role, _ = Role.objects.get_or_create(name="teacher")
+    student_role, _ = Role.objects.get_or_create(name="student")
+    admin = User.objects.create_user("closed-admin@org.com", "p")
+    teacher = User.objects.create_user("closed-teacher@org.com", "p")
+    student = User.objects.create_user("closed-student@org.com", "p")
+    root = User.objects.create_superuser("closed-root@org.com", "p")
+    OrganizationMember.objects.create(organization=org, user=admin, role=admin_role)
+    OrganizationMember.objects.create(organization=org, user=teacher, role=teacher_role)
+    student_member = OrganizationMember.objects.create(organization=org, user=student, role=student_role)
+    batch = Batch.objects.create(organization=org, name="B1", start_date="2026-01-01", end_date="2026-12-31")
+    BatchStudent.objects.create(batch=batch, student=student_member)
+    view = make_view_with_kwargs(org_pk=org.pk, batch_pk=batch.pk)
+
+    cases = [
+        (IsOrgAdmin(), admin),
+        (IsOrgAdminOrTeacher(), admin),
+        (IsOrgAdminOrTeacher(), teacher),
+        (IsOrgAdminOrTeacherOrEnrolledStudent(), admin),
+        (IsOrgAdminOrTeacherOrEnrolledStudent(), teacher),
+        (IsOrgAdminOrTeacherOrEnrolledStudent(), student),
+    ]
+    for permission, user in cases:
+        request = APIClient().request()
+        request.user = user
+        assert permission.has_permission(request, view)
+
+    # Exercise both flags independently, without cascading to membership flags.
+    Organization.all_objects.filter(pk=org.pk).update(**org_change)
+    assert OrganizationMember.objects.filter(organization=org, is_active=True).count() == 3
+    for permission, user in cases:
+        request = APIClient().request()
+        request.user = user
+        assert not permission.has_permission(request, view)
+
+    request = APIClient().request()
+    request.user = root
+    for permission in (IsOrgAdmin(), IsOrgAdminOrTeacher(), IsOrgAdminOrTeacherOrEnrolledStudent()):
+        assert permission.has_permission(request, view)

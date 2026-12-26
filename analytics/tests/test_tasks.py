@@ -1,212 +1,239 @@
 # SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-import pytest
-from unittest.mock import patch
-from django.utils import timezone
 from datetime import timedelta
-from analytics.tasks import calculate_daily_analytics
-from analytics.models import DailyOrgMetrics, DailyBatchMetrics
-from organizations.models import Organization, Batch, OrganizationMember, BatchStudent
-from rbac.models import Role
+
+import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
 from accounts.models import User
-from curriculum.models import StudentNodeProgress, AssignmentSubmission, Node, Module, Course
+from analytics.models import DailyOrgMetrics, DailyBatchMetrics
+from analytics.tasks import calculate_daily_analytics
+from curriculum.models import (
+    Course, Module, Node, LearningMaterial, StudentNodeProgress,
+    Assessment, AssignmentSubmission, Task, TaskSubmission, Quiz, QuizSubmission,
+)
+from gamification.models import Certificate
+from organizations.models import Organization, OrganizationMember, Batch, BatchStudent
+from rbac.models import Role
 
-@pytest.mark.django_db
-def test_calculate_daily_analytics_org_metrics():
-    yesterday = timezone.now().date() - timedelta(days=1)
+pytestmark = pytest.mark.django_db
 
-    # Create mock organization and users
-    org = Organization.objects.create(name="Test Org", is_active=True)
-    active_user = User.objects.create(email="active@user.com", is_active=True, username="active_user")
-    inactive_user = User.objects.create(email="inactive@user.com", is_active=False, username="inactive_user")
 
-    # Get or create roles
-    teacher_role, _ = Role.objects.get_or_create(name="teacher", defaults={"description": "Teacher role"})
+def _organization(name):
+    return Organization.objects.create(name=name, contact_email=f'{name.lower()}@example.com')
 
-    # Assign users to organization with roles
-    OrganizationMember.objects.create(organization=org, user=active_user, role=teacher_role)
-    OrganizationMember.objects.create(organization=org, user=inactive_user, role=teacher_role)
 
-    # Create a Course, Module, and Node instance
-    course = Course.objects.create(title="Test Course", organization=org)
-    module = Module.objects.create(title="Test Module", course=course)
-    node = Node.objects.create(module=module, title="Test Node", sequence_order=1)
+def _member(org, name, active=True, user_active=True):
+    role, _ = Role.objects.get_or_create(name='student')
+    user = User.objects.create(email=f'{name}@example.com', is_active=user_active)
+    return OrganizationMember.objects.create(organization=org, user=user, role=role, is_active=active)
 
-    # Mock progress
-    StudentNodeProgress.objects.create(student=active_user, node=node, status="Completed")
-    StudentNodeProgress.objects.create(student=inactive_user, node=node, status="In_Progress")
 
-    # Run the task
-    calculate_daily_analytics()
+def _course(org, title, status='Published'):
+    course = Course.objects.create(organization=org, title=title, status=status)
+    return Module.objects.create(course=course, title='Module')
 
-    # Verify DailyOrgMetrics
-    metrics = DailyOrgMetrics.objects.get(organization=org, date=yesterday)
-    assert metrics.total_active_users == 1
-    assert metrics.total_inactive_users == 1
-    assert metrics.total_certificates_issued == 0
-    assert metrics.avg_course_completion_rate == pytest.approx(50.0)
 
-# Replace batch.students.add() with BatchStudent instances
-@pytest.mark.django_db
-def test_calculate_daily_analytics_batch_metrics():
-    yesterday = timezone.now().date() - timedelta(days=1)
-
-    # Create mock organization and batch
-    org = Organization.objects.create(name="Test Org", is_active=True)
+def _batch(org, name, *courses, **overrides):
+    today = timezone.localdate()
     batch = Batch.objects.create(
-        name="Test Batch", 
-        is_active=True, 
-        start_date=timezone.now().date(), 
-        end_date=timezone.now().date() + timedelta(days=30),
-        organization=org
+        **dict(
+            dict(organization=org, name=name, start_date=today, end_date=today + timedelta(days=30)),
+            **overrides,
+        )
     )
-    student1 = User.objects.create(email="student1@batch.com", username="student1")
-    student2 = User.objects.create(email="student2@batch.com", username="student2")
+    batch.courses.add(*courses)
+    return batch
 
-    # Get or create roles
-    student_role, _ = Role.objects.get_or_create(name="student", defaults={"description": "Student role"})
 
-    # Assign students to organization and batch with roles
-    OrganizationMember.objects.create(organization=org, user=student1, role=student_role)
-    OrganizationMember.objects.create(organization=org, user=student2, role=student_role)
-    BatchStudent.objects.create(batch=batch, student=student1)  # Link student1 to the batch
-    BatchStudent.objects.create(batch=batch, student=student2)  # Link student2 to the batch
+def _node(module, title):
+    return Node.objects.create(module=module, title=title)
 
-    # Create a Course, Module, and Node instance
-    course = Course.objects.create(title="Test Course", organization=org)
-    module = Module.objects.create(title="Test Module", course=course)
-    node = Node.objects.create(module=module, title="Test Node", sequence_order=1)
 
-    # Create an Assessment for the node and use it for submissions
-    from curriculum.models import Assessment
-    assessment = Assessment.objects.create(
-        node=node,
-        assignment_type='MCQ',
-        prompt='Test assessment',
-        passing_score_percentage=50,
+def _learning_node(module, title):
+    node = _node(module, title)
+    LearningMaterial.objects.create(node=node, content_type='Link')
+    return node
+
+
+def _assignment(module, title):
+    node = _node(module, title)
+    return Assessment.objects.create(node=node, assignment_type='MCQ', prompt='Test')
+
+
+def _enroll(batch, learner, **kwargs):
+    return BatchStudent.objects.create(batch=batch, student=learner, **kwargs)
+
+
+def _score(assessment, learner, value):
+    return AssignmentSubmission.objects.create(
+        assessment=assessment, student=learner, awarded_score=value, status='Graded', payload={},
     )
 
-    # Mock assignment submissions (link to the created assessment)
-    AssignmentSubmission.objects.create(assessment=assessment, student=student1, awarded_score=80, status="Graded", payload={"data": "example"})
-    AssignmentSubmission.objects.create(assessment=assessment, student=student2, awarded_score=40, status="Graded", payload={"data": "example"})
 
-    # Mock progress
-    StudentNodeProgress.objects.create(student=student1, node=node, status="In_Progress")
-    StudentNodeProgress.objects.create(student=student2, node=node, status="In_Progress")
+def test_org_snapshot_counts_assigned_pairs_including_unstarted_dedupes_and_counts_certificates():
+    today = timezone.localdate()
+    org = _organization('Snapshot')
+    module = _course(org, 'Published')
+    n1 = _learning_node(module, 'Started')
+    _learning_node(module, 'Unstarted')
+    _node(module, 'Content-free heading')
+    removed = _learning_node(module, 'Removed content')
+    removed.learning_material.delete()
+    unassigned = _learning_node(_course(org, 'Unassigned'), 'Historical progress')
+    draft = _learning_node(_course(org, 'Draft', status='Draft'), 'Draft content')
+    batch = _batch(org, 'Batch', module.course, draft.module.course)
+    duplicate = _batch(org, 'Also assigned', module.course)
+    future = _batch(org, 'Future', module.course, start_date=today + timedelta(days=1))
+    expired = _batch(org, 'Expired', module.course, start_date=today - timedelta(days=5), end_date=today - timedelta(days=1))
+    student = _member(org, 'completed')
+    unstarted = _member(org, 'never-started')
+    inactive = _member(org, 'membership-inactive', active=False)
+    account_inactive = _member(org, 'account-inactive', user_active=False)
+    future_only = _member(org, 'future-only')
+    expired_only = _member(org, 'expired-only')
+    for learner in (student, unstarted, inactive, account_inactive):
+        _enroll(batch, learner, course=module.course)
+    _enroll(duplicate, student)
+    _enroll(future, future_only)
+    _enroll(expired, expired_only)
+    # Seed persisted historical rows without invoking automatic reward/
+    # certificate issuance, which is a separate feature from analytics.
+    StudentNodeProgress.objects.bulk_create([
+        StudentNodeProgress(student=learner, node=n1, status='Completed')
+        for learner in (student, inactive, account_inactive, future_only, expired_only)
+    ] + [
+        StudentNodeProgress(student=student, node=node, status='Completed')
+        for node in (removed, unassigned, draft)
+    ])
 
-    # Run the task
+    Certificate.objects.create(
+        certificate_id='valid', student=student.user, course=module.course, organization=org,
+    )
+    deleted = Certificate.objects.create(
+        certificate_id='deleted', student=unstarted.user, course=module.course, organization=org,
+    )
+    deleted.delete()
+    other = _organization('Other')
+    other_course = _course(other, 'Other course').course
+    Certificate.objects.create(certificate_id='other', student=student.user, course=other_course, organization=other)
+
     calculate_daily_analytics()
+    metrics = DailyOrgMetrics.objects.get(organization=org, date=today)
+    assert metrics.total_active_users == 4
+    assert metrics.total_inactive_users == 2
+    assert metrics.total_certificates_issued == 1
+    assert metrics.avg_course_completion_rate == pytest.approx(25.0)
+    assert not DailyBatchMetrics.objects.filter(batch_id__in=[future.id, expired.id]).exists()
+    assert not DailyOrgMetrics.objects.filter(organization=org, date=today - timedelta(days=1)).exists()
 
-    # Verify DailyBatchMetrics
-    metrics = DailyBatchMetrics.objects.get(batch=batch, date=yesterday)
+    StudentNodeProgress.objects.create(student=unstarted, node=n1, status='Completed')
+    calculate_daily_analytics()
+    metrics.refresh_from_db()
+    assert metrics.avg_course_completion_rate == pytest.approx(50.0)
+    assert DailyOrgMetrics.objects.filter(organization=org).count() == 1
+    assert DailyBatchMetrics.objects.filter(batch=batch).count() == 1
+
+
+def test_batch_metrics_scores_and_progress_only_from_active_assigned_pairs():
+    org = _organization('Pairmetrics')
+    module = _course(org, 'Assigned')
+    assessment = _assignment(module, 'Graded')
+    other = _assignment(_course(org, 'Other course'), 'Not assigned')
+    batch = _batch(org, 'A', module.course)
+    student1 = _member(org, 'batch-active')
+    student2 = _member(org, 'batch-active2')
+    inactive = _member(org, 'batch-inactive')
+    _enroll(batch, student1)
+    _enroll(batch, student2)
+    _enroll(batch, inactive, is_active=False)
+
+    _score(assessment, student1, 80)
+    _score(assessment, student2, 40)
+    _score(assessment, inactive, 0)
+    _score(other, student1, 100)
+    for member in (student1, student2, inactive):
+        StudentNodeProgress.objects.create(student=member, node=assessment.node, status='In_Progress')
+    StudentNodeProgress.objects.create(student=student1, node=other.node, status='In_Progress')
+
+    calculate_daily_analytics()
+    metrics = DailyBatchMetrics.objects.get(batch=batch, date=timezone.localdate())
     assert metrics.avg_assignment_score == pytest.approx(60.0)
-    assert metrics.top_drop_off_node_id == node.id
+    assert metrics.top_drop_off_node_id == assessment.node_id
     assert metrics.students_at_risk_count == 1
 
-    print(StudentNodeProgress.objects.filter(
-        student__batch_enrollments__batch=batch,
-        status='In_Progress'
-    ).query)
 
-@pytest.mark.django_db
-def test_batch_avg_score_is_scoped_to_batch_students():
-    """Batches in the same organization must not share an org-wide average."""
-    from curriculum.models import Assessment
-    yesterday = timezone.now().date() - timedelta(days=1)
-    org = Organization.objects.create(name="Scoped Org", is_active=True)
-    student_role, _ = Role.objects.get_or_create(name="student", defaults={"description": "Student role"})
-    course = Course.objects.create(title="Scoped Course", organization=org)
-    module = Module.objects.create(title="Scoped Module", course=course)
-    node = Node.objects.create(module=module, title="Scoped Node", sequence_order=1)
-    assessment = Assessment.objects.create(node=node, assignment_type='MCQ', prompt='Scoped', passing_score_percentage=50)
+def test_batch_metrics_dont_share_orgwide_average_and_direct_course_is_included():
+    org = _organization('Scoped')
+    assessment = _assignment(_course(org, 'Course'), 'Graded')
+    for name, score in (('A', 90), ('B', 30)):
+        batch = _batch(org, name)
+        learner = _member(org, f'scoped-{name.lower()}')
+        _enroll(batch, learner, course=assessment.node.module.course)
+        _score(assessment, learner, score)
 
-    batches = []
-    for name, score in (("Batch A", 90), ("Batch B", 30)):
-        batch = Batch.objects.create(
-            name=name,
-            is_active=True,
-            start_date=timezone.now().date(),
-            end_date=timezone.now().date() + timedelta(days=30),
-            organization=org,
-        )
-        user = User.objects.create(email=f"{name.replace(' ', '').lower()}@scoped.com", username=name)
-        OrganizationMember.objects.create(organization=org, user=user, role=student_role)
-        BatchStudent.objects.create(batch=batch, student=user)
-        AssignmentSubmission.objects.create(assessment=assessment, student=user, awarded_score=score, status="Graded", payload={})
-        batches.append(batch)
+    calculate_daily_analytics()
+    expected = {'A': 90, 'B': 30}
+    for metrics in DailyBatchMetrics.objects.filter(batch__organization=org):
+        assert metrics.avg_assignment_score == pytest.approx(expected[metrics.batch.name])
+
+
+def test_batch_metrics_include_task_quiz_valid_scores_and_stable_dropoff_tie():
+    org = _organization('Mixed')
+    module = _course(org, 'Course')
+    batch = _batch(org, 'Mixed', module.course)
+    task_student = _member(org, 'task')
+    quiz_student = _member(org, 'quiz')
+    _enroll(batch, task_student)
+    _enroll(batch, quiz_student)
+    task = Task.objects.create(node=_node(module, 'Task node'), title='Task')
+    quiz = Quiz.objects.create(node=_node(module, 'Quiz node'), name='Quiz')
+    TaskSubmission.objects.create(task=task, student=task_student, status='Approved', awarded_score=80)
+    TaskSubmission.objects.create(task=task, student=task_student, status='Pending')
+    TaskSubmission.objects.create(task=task, student=task_student, status='Approved', awarded_score=101)
+    QuizSubmission.objects.create(quiz=quiz, student=quiz_student, score=20, status='Failed')
+    StudentNodeProgress.objects.create(student=task_student, node=task.node, status='In_Progress')
+    StudentNodeProgress.objects.create(student=quiz_student, node=quiz.node, status='In_Progress')
 
     calculate_daily_analytics()
 
-    assert DailyBatchMetrics.objects.get(batch=batches[0], date=yesterday).avg_assignment_score == pytest.approx(90.0)
-    assert DailyBatchMetrics.objects.get(batch=batches[1], date=yesterday).avg_assignment_score == pytest.approx(30.0)
-
-
-def _make_batch_with_students(name, count):
-    org = Organization.objects.create(name=f"{name} Org", is_active=True)
-    student_role, _ = Role.objects.get_or_create(name="student", defaults={"description": "Student role"})
-    batch = Batch.objects.create(
-        name=name,
-        is_active=True,
-        start_date=timezone.now().date(),
-        end_date=timezone.now().date() + timedelta(days=30),
-        organization=org,
-    )
-    course = Course.objects.create(title=f"{name} Course", organization=org)
-    module = Module.objects.create(title=f"{name} Module", course=course)
-    users = []
-    for i in range(count):
-        user = User.objects.create(email=f"{name.lower()}{i}@example.com", username=f"{name.lower()}{i}")
-        OrganizationMember.objects.create(organization=org, user=user, role=student_role)
-        BatchStudent.objects.create(batch=batch, student=user)
-        users.append(user)
-    return batch, module, users
-
-
-@pytest.mark.django_db
-def test_batch_metrics_include_task_and_quiz_scores():
-    from curriculum.models import Task, TaskSubmission, Quiz, QuizSubmission
-    yesterday = timezone.now().date() - timedelta(days=1)
-    batch, module, (task_student, quiz_student) = _make_batch_with_students("Mixed", 2)
-
-    task_node = Node.objects.create(module=module, title="Task Node", sequence_order=1)
-    task = Task.objects.create(node=task_node, title="Task")
-    TaskSubmission.objects.create(task=task, student=task_student, status="Approved", awarded_score=80)
-    # Pending tasks without a score are not counted
-    TaskSubmission.objects.create(task=task, student=task_student, status="Pending")
-
-    quiz_node = Node.objects.create(module=module, title="Quiz Node", sequence_order=2)
-    quiz = Quiz.objects.create(node=quiz_node, name="Quiz")
-    QuizSubmission.objects.create(quiz=quiz, student=quiz_student, score=20, status="Failed")
-
-    calculate_daily_analytics()
-
-    metrics = DailyBatchMetrics.objects.get(batch=batch, date=yesterday)
+    metrics = DailyBatchMetrics.objects.get(batch=batch, date=timezone.localdate())
     assert metrics.avg_assignment_score == pytest.approx(50.0)
     assert metrics.students_at_risk_count == 1
+    assert metrics.top_drop_off_node_id == min(task.node_id, quiz.node_id)
 
 
-@pytest.mark.django_db
-def test_batch_metrics_query_count_does_not_grow_with_students():
-    from curriculum.models import Quiz, QuizSubmission
-    from django.db import connection
-    from django.test.utils import CaptureQueriesContext
+def test_empty_snapshot_is_finite():
+    org = _organization('Empty')
+    batch = _batch(org, 'Unstarted')
+    calculate_daily_analytics()
+    assert DailyOrgMetrics.objects.get(organization=org).avg_course_completion_rate == 0.0
+    metrics = DailyBatchMetrics.objects.get(batch=batch)
+    assert metrics.avg_assignment_score == 0.0
+    assert metrics.students_at_risk_count == 0
+    assert metrics.top_drop_off_node_id is None
 
+
+def test_snapshot_query_count_does_not_grow_with_students():
     def run_with_students(name, count):
-        batch, module, users = _make_batch_with_students(name, count)
-        node = Node.objects.create(module=module, title=f"{name} Node", sequence_order=1)
-        quiz = Quiz.objects.create(node=node, name=f"{name} Quiz")
-        for user in users:
-            QuizSubmission.objects.create(quiz=quiz, student=user, score=40, status="Failed")
+        org = _organization(name)
+        module = _course(org, 'Course')
+        batch = _batch(org, 'Batch', module.course)
+        quiz = Quiz.objects.create(node=_node(module, 'Quiz node'), name='Quiz')
+        for i in range(count):
+            member = _member(org, f'{name.lower()}{i}')
+            _enroll(batch, member)
+            QuizSubmission.objects.create(quiz=quiz, student=member, score=40, status='Failed')
         with CaptureQueriesContext(connection) as ctx:
             calculate_daily_analytics()
-        Batch.objects.filter(id=batch.id).update(is_active=False)
-        Organization.objects.filter(id=batch.organization_id).update(is_active=False)
+        Organization.objects.filter(id=org.id).update(is_active=False)
         return len(ctx.captured_queries), batch
 
-    small_queries, _ = run_with_students("Small", 2)
-    large_queries, large_batch = run_with_students("Large", 12)
+    small_queries, _ = run_with_students('Small', 2)
+    large_queries, large_batch = run_with_students('Large', 12)
 
     assert large_queries == small_queries
-    yesterday = timezone.now().date() - timedelta(days=1)
-    assert DailyBatchMetrics.objects.get(batch=large_batch, date=yesterday).students_at_risk_count == 12
+    assert DailyBatchMetrics.objects.get(batch=large_batch, date=timezone.localdate()).students_at_risk_count == 12

@@ -88,49 +88,35 @@ def test_admin_dashboard_rejects_member_of_another_organization():
 
 
 def test_teacher_dashboard_no_metrics_returns_404():
-    factory = APIRequestFactory()
-    user = User.objects.create_user(email='t@a.com', password=TEST_VAL)
-    org = Organization.objects.create(name='AO', contact_email='ao@o.com')
-    import datetime
-    batch = Batch.objects.create(organization=org, name='B1', start_date=datetime.date.today(), end_date=datetime.date.today())
-
-    view = TeacherDashboardView()
-    req = factory.get('/')
-    req.user = user
-    request = view.initialize_request(req)
-    request.user = user
-    view.request = request
-    resp = view.get(request, org.id, batch.id)
+    org = Organization.objects.create(name='No metrics org', contact_email='nometrics@example.com')
+    today = datetime.date.today()
+    batch = Batch.objects.create(organization=org, name='No metrics', start_date=today, end_date=today)
+    role, _ = Role.objects.get_or_create(name='teacher')
+    user = User.objects.create_user('teacher@example.com', 'test')
+    member = OrganizationMember.objects.create(organization=org, user=user, role=role)
+    member.batches.add(batch)
+    client = APIClient()
+    client.force_authenticate(user=user)
+    resp = client.get(reverse('teacher_dashboard', args=[org.id, batch.id]))
     assert resp.status_code == 404
 
 
 def test_teacher_dashboard_with_metrics_returns_data():
-    factory = APIRequestFactory()
-    user = User.objects.create_user(email='t2@a.com', password=TEST_VAL)
-    org = Organization.objects.create(name='AO2', contact_email='ao2@o.com')
-    import datetime
-    batch = Batch.objects.create(organization=org, name='B2', start_date=datetime.date.today(), end_date=datetime.date.today())
-    DailyBatchMetrics.objects.create(
-        batch=batch,
-        date=datetime.date.today(),
-        avg_assignment_score=72.5,
-        top_drop_off_node_id=10,
-        students_at_risk_count=1,
-    )
-
-    view = TeacherDashboardView()
-    req = factory.get('/')
-    req.user = user
-    request = view.initialize_request(req)
-    request.user = user
-    view.request = request
-    resp = view.get(request, org.id, batch.id)
+    org = Organization.objects.create(name='Metrics org', contact_email='metrics@example.com')
+    today = datetime.date.today()
+    batch = Batch.objects.create(organization=org, name='Metrics', start_date=today, end_date=today)
+    DailyBatchMetrics.objects.create(batch=batch, date=today, avg_assignment_score=72.5)
+    role, _ = Role.objects.get_or_create(name='teacher')
+    user = User.objects.create_user('teacher@example.com', 'test')
+    member = OrganizationMember.objects.create(organization=org, user=user, role=role)
+    member.batches.add(batch)
+    client = APIClient()
+    client.force_authenticate(user=user)
+    resp = client.get(reverse('teacher_dashboard', args=[org.id, batch.id]))
     assert resp.status_code == 200
-    assert 'avg_assignment_score' in resp.data
-from rest_framework.test import APIClient
+    assert resp.data['avg_assignment_score'] == 72.5
 
 
-# Added tests for uncovered lines in analytics/views.py
 @pytest.mark.django_db
 def test_analytics_view():
     client = APIClient()

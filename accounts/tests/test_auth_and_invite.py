@@ -5,9 +5,11 @@ import pytest
 from django.urls import reverse
 from rest_framework.test import APIClient
 from django.core.signing import TimestampSigner
+from django.utils import timezone
+from datetime import timedelta
 from unittest.mock import patch
 
-from accounts.models import User
+from accounts.models import InviteToken, User
 from rbac.models import Role, UserRole
 from organizations.models import Organization, OrganizationMember
 
@@ -109,6 +111,7 @@ def test_accept_invite_activates_user_and_returns_tokens():
 
     signer = TimestampSigner()
     token = signer.sign(invited.email)
+    InviteToken.objects.create(user=invited, token=token, expires_at=timezone.now() + timedelta(days=7))
 
     url = reverse("accept_invite")
     payload = {"token": token, "password": NEW_VAL}
@@ -157,6 +160,7 @@ def test_reinvite_deleted_user_email_resolution():
 
     signer = TimestampSigner()
     token = signer.sign(user2.email)
+    InviteToken.objects.create(user=user2, token=token, expires_at=timezone.now() + timedelta(days=7))
 
     url = reverse("accept_invite")
     payload = {"token": token, "password": "newpassword123"}

@@ -28,27 +28,27 @@ export default function ChoiceCard({
   title,
   description,
   selected = false,
-  color = 'text-brand-teal',
-  bg = 'bg-brand-teal/8',
-  border = 'border-brand-teal/30',
+  color = 'text-vsph-core-blue',
+  bg = 'bg-vsph-core-blue/5',
+  border = 'border-vsph-core-blue/30',
   onClick,
 }: ChoiceCardProps) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`w-full group flex items-center gap-4 px-4 py-3.5 rounded-2xl border-2 transition-all duration-150 hover:shadow-md active:scale-[0.98] ${
-        selected ? `${border} ${bg} shadow-sm` : 'border-slate-100 bg-white hover:border-slate-200 hover:bg-slate-50'
+      className={`w-full group flex items-center gap-4 px-4 py-3.5 rounded-md border transition-[background-color,border-color,box-shadow,transform,scale] duration-150 hover:border-vsph-navy/25 hover:bg-vsph-grey/60 motion-safe:active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-vsph-core-blue ${
+        selected ? `${border} ${bg} shadow-sm` : 'border-vsph-navy/10 bg-white'
       }`}
     >
-      <div className={`shrink-0 h-10 w-10 rounded-xl flex items-center justify-center overflow-hidden ${bg} ${color} ${selected ? '' : 'group-hover:scale-105 transition-transform'}`}>
+      <div aria-hidden="true" className={`shrink-0 h-10 w-10 rounded-md flex items-center justify-center overflow-hidden ${bg} ${color} ${selected ? '' : 'motion-safe:group-hover:scale-105 transition-transform'}`}>
         {icon}
       </div>
-      <div className="flex-1 text-left">
-        <p className={`font-semibold text-[14px] ${selected ? color : 'text-slate-800'}`}>{title}</p>
-        {description && <p className="text-xs text-slate-400 mt-0.5 leading-snug">{description}</p>}
+      <div className="min-w-0 flex-1 text-left">
+        <p className={`font-semibold text-[14px] [overflow-wrap:anywhere] ${selected ? color : 'text-vsph-navy'}`}>{title}</p>
+        {description && <p className="text-xs text-vsph-navy/70 mt-0.5 leading-snug [overflow-wrap:anywhere]">{description}</p>}
       </div>
-      <ChevronRight className={`h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5 ${selected ? color : 'text-slate-300'}`} />
+      <ChevronRight aria-hidden="true" className={`h-4 w-4 shrink-0 transition-transform motion-safe:group-hover:translate-x-0.5 ${selected ? color : 'text-vsph-navy/40'}`} />
     </button>
   )
 }

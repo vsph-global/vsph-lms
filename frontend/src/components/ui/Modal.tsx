@@ -12,10 +12,13 @@ interface ModalProps {
   children: React.ReactNode
   /** Max width class, e.g. max-w-md, max-w-lg */
   maxWidth?: string
+  ariaLabelledBy?: string
+  ariaDescribedBy?: string
+  className?: string
 }
 
 /** Renders modal to document.body for correct positioning. Centered overlay with scroll support. */
-export default function Modal({ open, onClose, children, maxWidth = 'max-w-md' }: ModalProps) {
+export default function Modal({ open, onClose, children, maxWidth = 'max-w-md', ariaLabelledBy, ariaDescribedBy, className = '' }: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   useFocusTrap(dialogRef, open, onClose)
 
@@ -24,9 +27,11 @@ export default function Modal({ open, onClose, children, maxWidth = 'max-w-md' }
   return createPortal(
     <dialog
       ref={dialogRef}
-      className="fixed inset-0 z-9999 w-full max-w-none overflow-y-auto py-8 bg-transparent"
+      className={`fixed inset-0 z-9999 w-full max-w-none overflow-y-auto py-8 bg-transparent ${className}`}
       open
       aria-modal="true"
+      aria-labelledby={ariaLabelledBy}
+      aria-describedby={ariaDescribedBy}
     >
       {/* Backdrop */}
       <button

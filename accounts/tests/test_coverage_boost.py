@@ -6,8 +6,10 @@ from unittest.mock import patch
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIClient
-from django.core.signing import TimestampSigner, BadSignature
-from accounts.models import User
+from django.core.signing import TimestampSigner
+from django.utils import timezone
+from datetime import timedelta
+from accounts.models import InviteToken, User
 from lms_core.email_utils import EmailDeliveryError
 from rbac.models import Role
 from organizations.models import Organization, OrganizationMember
@@ -99,15 +101,12 @@ def test_accept_invite_bad_signature(api_client):
 
 @pytest.mark.django_db
 def test_accept_invite_expired_token(api_client):
-    signer = TimestampSigner()
-    # Sign something a long time ago (more than 7 days)
-    token = signer.sign("test@email.com")
-    
-    # We need to manually construct a token with an old timestamp or mock the unsign
-    with patch('django.core.signing.TimestampSigner.unsign', side_effect=BadSignature("Expired")):
-        url = reverse('accept_invite')
-        response = api_client.post(url, {"token": token, "password": TEST_PASSCODE})
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
+    user = User.objects.create_user(email="test@email.com", is_active=False, status=User.STATUS_PENDING)
+    token = TimestampSigner().sign(user.email)
+    InviteToken.objects.create(user=user, token=token, expires_at=timezone.now() - timedelta(days=1))
+    response = api_client.post(reverse('accept_invite'), {"token": token, "password": TEST_PASSCODE})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.data["detail"] == "Your invitation has expired."
 
 @pytest.mark.django_db
 def test_accept_invite_user_not_found(api_client):
@@ -116,7 +115,7 @@ def test_accept_invite_user_not_found(api_client):
     url = reverse('accept_invite')
     response = api_client.post(url, {"token": token, "password": TEST_PASSCODE})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
-    assert response.data["detail"] == "User not found."
+    assert response.data["detail"] == "This link is no longer valid. Please request a fresh link."
 
 @pytest.mark.django_db
 @patch('accounts.views.send_html_email_via_ses')

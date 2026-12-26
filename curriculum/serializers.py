@@ -5,7 +5,8 @@ import json
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import URLValidator
 from django.utils import timezone
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import Max, Q
 from rest_framework import serializers
 from drf_spectacular.utils import PolymorphicProxySerializer
 from accounts.models import User
@@ -40,7 +41,7 @@ def _normalize_learning_material_url(url, has_file=False):
     else:
         validator(url)
     return url
-from organizations.models import Batch
+from organizations.models import Batch, OrganizationMember
 from .models import (
     Course, Module, Chapter, Node, LearningMaterial,
     StudentNodeProgress, Assessment,
@@ -49,6 +50,7 @@ from .models import (
     DiscussionThread, DiscussionReply,
 )
 from curriculum.utils import normalize_correct_labels, next_sequence_order
+from curriculum.completion import reconcile_node_completion
 
 class NormalizeURLField(serializers.URLField):
     def to_internal_value(self, data):
@@ -1489,7 +1491,7 @@ class TaskReviewSerializer(serializers.Serializer):
     STATUS_CHOICES = [('Approved', 'Approved'), ('Rejected', 'Rejected')]
 
     decision = serializers.ChoiceField(choices=STATUS_CHOICES, help_text="'Approved' or 'Rejected'")
-    awarded_score = serializers.IntegerField(required=False, allow_null=True, help_text="Optional numeric score")
+    awarded_score = serializers.IntegerField(required=False, allow_null=True, min_value=0, max_value=100, help_text="Optional score out of 100")
     feedback = serializers.CharField(required=False, allow_blank=True, help_text="Optional feedback for the learner")
 
 
@@ -1659,30 +1661,21 @@ class QuizSubmissionSerializer(serializers.ModelSerializer):
                 question_selected_options.setdefault(question_id, set()).update(valid_option_ids)
         return question_selected_options
 
-    def _update_node_progress(self, quiz, student, submission_passed):
-        """Mark the node Completed on a pass; a failed attempt never downgrades an earlier pass."""
-        if submission_passed:
-            StudentNodeProgress.objects.update_or_create(
-                student=student,
-                node=quiz.node,
-                defaults={'status': 'Completed'}
-            )
-            return
-        progress, created = StudentNodeProgress.objects.get_or_create(
-            student=student,
-            node=quiz.node,
-            defaults={'status': 'In_Progress'}
-        )
-        if not created and progress.status in ('Locked', 'Unlocked'):
-            progress.status = 'In_Progress'
-            progress.save()
-
+    @transaction.atomic
     def create(self, validated_data):
         answers_data = validated_data.pop('answers', [])
         student = validated_data.pop('student')
         quiz = validated_data['quiz']
 
-        attempt_number = QuizSubmission.objects.filter(student=student, quiz=quiz).count() + 1
+        # Lock the membership before any write: all grading paths reconcile
+        # progress under the same lock. Include deleted attempts in numbering.
+        student = OrganizationMember.objects.select_for_update().get(pk=student.pk)
+        if student.organization_id != quiz.node.module.course.organization_id:
+            raise serializers.ValidationError("Quiz and learner belong to different organizations.")
+        last_attempt = QuizSubmission.all_objects.filter(
+            student=student, quiz=quiz
+        ).aggregate(last=Max("attempt_number"))["last"]
+        attempt_number = (last_attempt or 0) + 1
         total_questions = quiz.questions.count()
         serializable_answers = self._prepare_serializable_answers(answers_data)
 
@@ -1709,7 +1702,7 @@ class QuizSubmissionSerializer(serializers.ModelSerializer):
         submission.status = 'Passed' if passed else 'Failed'
         submission.save()
 
-        self._update_node_progress(quiz, student, passed)
+        reconcile_node_completion(student, quiz.node)
 
         return submission
 

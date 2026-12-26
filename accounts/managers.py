@@ -8,7 +8,8 @@ from django.utils.translation import gettext_lazy as _
 class CustomUserManager(BaseUserManager):
     """
     Custom user model manager where email is the unique identifier
-    for authentication. Passwords are not used in this system.
+    for authentication. Accounts created without a password have an unusable
+    password until one is set.
     """
     def get_queryset(self):
         return super().get_queryset().filter(is_deleted=False)

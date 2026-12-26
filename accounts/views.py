@@ -1,41 +1,47 @@
 # SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-from datetime import timedelta
 import logging
-import uuid
+from collections.abc import Mapping
+from datetime import timedelta
+from urllib.parse import urlencode
 
-from django.conf import settings
-from django.core.signing import TimestampSigner, BadSignature, SignatureExpired
-from django.db import transaction
-from django.utils import timezone
-from rest_framework.views import APIView
-from django.db.models import Q
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import update_last_login
+from django.db import transaction
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from drf_spectacular.utils import (
+    extend_schema,
+    OpenApiResponse,
+    inline_serializer,
+)
+from rest_framework import serializers as drf_serializers
 from rest_framework import viewsets, status, filters, mixins
 from rest_framework.decorators import action
 from rest_framework.parsers import JSONParser, FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import RefreshToken
-from drf_spectacular.utils import (
-    extend_schema,
-    extend_schema_view,
-    OpenApiParameter,
-    OpenApiExample,
-    OpenApiResponse,
-    inline_serializer,
-)
-from drf_spectacular.types import OpenApiTypes
-from rest_framework import serializers as drf_serializers
-
 from rbac.models import Role, UserRole
-from rbac.permissions import IsAdmin, IsSuperAdmin, IsOrgAdmin, IsTeacher, IsStudent, IsSelf
+from rbac.permissions import IsSuperAdmin, IsSelf
 from lms_core.email_utils import (
     build_frontend_url,
     render_branded_email,
     send_html_email_via_ses,
+)
+from accounts.credential_links import (
+    CredentialLinkError,
+    INVITE_EXPIRY_SECONDS,
+    MSG_ACCOUNT_INACTIVE,
+    build_invite_token as _build_signed_token,
+    build_password_reset_token,
+    resolve_credential_link,
 )
 from .models import InviteToken
 from .serializers import (
@@ -46,17 +52,16 @@ from .serializers import (
     LoginSerializer,
     AcceptInviteSerializer,
     ForgotPasswordSerializer,
+    ResetPasswordSerializer,
     ChangePasswordSerializer,
 )
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
 
-INVITE_EXPIRY_SECONDS = 604800  # 7 days
-REINVITE_COOLDOWN_HOURS = 24
-
 MSG_ACTIVATE_ACCOUNT = "Please accept your invitation to activate your account."
 MSG_LOGIN_INVITE_EXPIRED = "Your invitation has expired. Please contact your administrator."
+MSG_ORG_INACTIVE = "Your account is associated with an inactive organization. Please contact your administrator."
 
 
 def check_user_active_and_invited_status(user):
@@ -94,7 +99,8 @@ def _get_active_org_memberships(user):
         user=user,
         is_active=True,
         organization__is_active=True,
-    ).select_related("organization", "role")
+        organization__is_deleted=False,
+    ).select_related("organization", "role").prefetch_related("roles")
 
 
 def _build_orgs_payload(memberships, include_name=False):
@@ -114,55 +120,39 @@ def _build_orgs_payload(memberships, include_name=False):
 # ── Password Authentication ──────────────────────────────────────────────────
 
 
-def _build_signed_token(user_email: str) -> str:
-    signer = TimestampSigner()
-    payload = f"{user_email}:{uuid.uuid4().hex}"
-    return signer.sign(payload)
-
-
-def _extract_email_from_signed_token(token: str, max_age=None) -> str:
-    signer = TimestampSigner()
-    payload = signer.unsign(token, max_age=max_age)
-    return payload.split(":", 1)[0] if ":" in payload else payload
-
-
 def _send_invite_link(user_email: str, organization=None, created_by=None):
     """
     Create a DB-backed invite token, revoke any previous tokens for the same
     user, and send the invitation email.
     """
-    user = User.objects.get(email=user_email)
+    with transaction.atomic():
+        user = User.objects.select_for_update().get(email=user_email)
+        # A concurrent invitation acceptance may have activated this account
+        # since the caller checked its eligibility. Do not deactivate it again.
+        if user.is_active:
+            logger.info("Skipping invitation for already active user %s", user.pk)
+            return
 
-    # 1. Revoke all existing active tokens for this user
-    InviteToken.objects.filter(user=user, is_revoked=False).update(is_revoked=True)
+        InviteToken.objects.filter(user=user, is_revoked=False).update(is_revoked=True)
+        signed_value = _build_signed_token(user.email)
+        attempt_number = user.reinvite_count + 1
+        now = timezone.now()
+        InviteToken.objects.create(
+            user=user,
+            token=signed_value,
+            expires_at=now + timedelta(seconds=INVITE_EXPIRY_SECONDS),
+            attempt_number=attempt_number,
+            created_by=created_by,
+            organization=organization,
+        )
+        user.last_invited_at = now
+        user.status = User.STATUS_PENDING if attempt_number == 1 else User.STATUS_REINVITED
+        user.is_active = False
+        user.save(update_fields=["last_invited_at", "status", "is_active"])
 
-    # 2. Sign a fresh token
-    signed_value = _build_signed_token(user_email)
-
-    # 3. Determine attempt number
-    attempt_number = user.reinvite_count + 1
-
-    # 4. Persist the token in the DB
-    now = timezone.now()
-    InviteToken.objects.create(
-        user=user,
-        token=signed_value,
-        expires_at=now + timedelta(seconds=INVITE_EXPIRY_SECONDS),
-        attempt_number=attempt_number,
-        created_by=created_by,
-        organization=organization,
-    )
-
-    # 5. Update user tracking fields and lifecycle status
-    user.last_invited_at = now
-    user.status = User.STATUS_PENDING if attempt_number == 1 else User.STATUS_REINVITED
-    user.is_active = False
-    user.save(update_fields=['last_invited_at', 'status', 'is_active'])
-
-    # 6. Build and send the email
-    # Send link directly to frontend with token
-    # Frontend will validate token on page load and show reset-password form
-    invite_link = f"{build_frontend_url('/reset-password')}?token={signed_value}"
+    # Keep external email delivery outside the credential-row transaction.
+    # Both types of credential links use the shared password-setting screen.
+    invite_link = f"{build_frontend_url('/reset-password')}?{urlencode({'token': signed_value})}"
     organization_name = getattr(organization, "name", "") or "LMS"
 
     text_message = (
@@ -193,110 +183,39 @@ def _send_invite_link(user_email: str, organization=None, created_by=None):
     )
 
 
-
-# ── Invite-related Constants & Helpers ───────────────────────────────────────
-
-MSG_INVALID_INVITE = "Invalid invite link."
-MSG_INVITE_EXPIRED = "Your invitation has expired."
-MSG_DELETED_ACCOUNT = "This invitation is no longer valid because the account was deleted."
-MSG_INVITE_USED = "This invite link has already been used."
-MSG_INVITE_REVOKED = "This invite link has been revoked. Please use the latest invite link."
-MSG_USER_NOT_FOUND = "User not found."
-MSG_ACCOUNT_INACTIVE = "Account is inactive. Please contact support."
-MSG_ORG_INACTIVE = "Your account is associated with an inactive organization. Please contact your administrator."
-
-def _handle_expired_user_status(email):
-    """Mark a pending or reinvited user as EXPIRED; other statuses are left as they are."""
-    user = User.all_objects.filter(email=email, is_deleted=False).first()
-    if not user:
-        user = User.all_objects.filter(email=email, is_deleted=True).first()
-    if user:
-        if user.is_deleted:
-            return MSG_DELETED_ACCOUNT
-        if user.status in [User.STATUS_PENDING, User.STATUS_REINVITED]:
-            user.status = User.STATUS_EXPIRED
-            user.save(update_fields=["status"])
-    return MSG_INVITE_EXPIRED
-
-def _validate_invite_token(token):
-    """
-    Validates the invite token and returns (email, user, db_token) or (None, None, error_response).
-    Consolidates logic for VerifyInviteTokenView and AcceptInviteView.
-    """
-    if not token:
-        return None, None, Response({"detail": "Token is required."}, status=status.HTTP_400_BAD_REQUEST)
-
-    try:
-        email = _extract_email_from_signed_token(token, max_age=INVITE_EXPIRY_SECONDS)
-    except SignatureExpired:
-        try:
-            email = _extract_email_from_signed_token(token)
-            msg = _handle_expired_user_status(email)
-            return None, None, Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
-        except BadSignature:
-            return None, None, Response({"detail": MSG_INVALID_INVITE}, status=status.HTTP_400_BAD_REQUEST)
-    except BadSignature:
-        return None, None, Response({"detail": MSG_INVALID_INVITE}, status=status.HTTP_400_BAD_REQUEST)
-
-    user = User.all_objects.filter(email__iexact=email, is_deleted=False).first()
-    if not user:
-        user = User.all_objects.filter(email__iexact=email, is_deleted=True).first()
-    if user and user.is_deleted:
-        return None, None, Response({"detail": MSG_DELETED_ACCOUNT}, status=status.HTTP_400_BAD_REQUEST)
-
-    db_token = InviteToken.objects.filter(token=token).first()
-    if not db_token:
-        if not user:
-            return None, None, Response({"detail": MSG_USER_NOT_FOUND}, status=status.HTTP_400_BAD_REQUEST)
-        # Backward compatibility: older invite links were only signed tokens
-        # and were not persisted in the InviteToken table.
-        return email, user, None
-
-    if db_token.is_used:
-        return None, None, Response({"detail": MSG_INVITE_USED}, status=status.HTTP_400_BAD_REQUEST)
-
-    if db_token.is_revoked:
-        return None, None, Response({"detail": MSG_INVITE_REVOKED}, status=status.HTTP_400_BAD_REQUEST)
-
-    return email, user, db_token
-
-
-from django.shortcuts import redirect
-
 class VerifyInviteTokenView(APIView):
     """
     GET /api/auth/verify-invite/?token=...
-    Validates the token is valid, not expired, and not revoked.
-    Returns JSON response with validation status (can be called by frontend to validate before form submission).
+    Read-only verification of an invitation or password reset link.
+    Returns the existing validation status and email for a usable link.
     """
     permission_classes = [AllowAny]
+    authentication_classes = []
 
     def get(self, request):
-        token = request.query_params.get("token")
-        email, _, result = _validate_invite_token(token)
-        
-        # If result is a Response object, it means validation failed
-        if isinstance(result, Response):
-            return result
+        try:
+            link = resolve_credential_link(request.query_params.get("token"), allow_reset=True)
+        except CredentialLinkError as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Token is valid
         return Response(
             {
                 "detail": "Token is valid.",
-                "email": email,
+                "email": link.user.email,
                 "is_valid": True
             },
             status=status.HTTP_200_OK
         )
 
 
-
 def _send_password_reset_link(user_email: str, organization=None):
-    token = _build_signed_token(user_email)
+    user = User.objects.filter(email=user_email, is_active=True).first()
+    if user is None or user.effective_status != User.STATUS_ACTIVE:
+        return
+    token = build_password_reset_token(user)
 
-    # Send link directly to frontend with token
-    # Frontend will validate token on page load and show reset-password form
-    reset_link = f"{build_frontend_url('/reset-password')}?token={token}"
+    # Both credential link types use the shared password-setting screen.
+    reset_link = f"{build_frontend_url('/reset-password')}?{urlencode({'token': token})}"
     organization_name = getattr(organization, "name", "") or "LMS"
 
     text_message = (
@@ -324,6 +243,7 @@ def _send_password_reset_link(user_email: str, organization=None):
         recipient_list=[user_email],
         organization=organization,
     )
+
 
 def _build_org_data(member):
     roles_list = [r.name for r in member.roles.all()]
@@ -354,6 +274,7 @@ class LoginView(APIView):
     """
 
     permission_classes = [AllowAny]
+    authentication_classes = []
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "auth_login"
 
@@ -404,10 +325,7 @@ class LoginView(APIView):
             return status_response
 
         # ── Organization Data & Payload ──────────────────────────────────────────
-        from organizations.models import OrganizationMember
-        active_memberships = OrganizationMember.objects.filter(
-            user=user, is_active=True, organization__is_active=True
-        ).select_related("organization", "role").prefetch_related("roles")
+        active_memberships = _get_active_org_memberships(user)
 
         if not user.is_superuser and not active_memberships.exists():
             return Response(
@@ -421,7 +339,6 @@ class LoginView(APIView):
         refresh["organizations"] = orgs_data
 
         # Update last login
-        from django.contrib.auth.models import update_last_login
         update_last_login(None, user)
 
         return Response(
@@ -442,6 +359,7 @@ class ForgotPasswordView(APIView):
     """
 
     permission_classes = [AllowAny]
+    authentication_classes = []
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "auth_password_reset_email"
 
@@ -465,16 +383,10 @@ class ForgotPasswordView(APIView):
         serializer.is_valid(raise_exception=True)
         email = serializer.validated_data.get("email", "")
 
-        user = User.objects.filter(email__iexact=email).first()
-        if user:
-            membership = (
-                user.organization_memberships.filter(
-                    is_active=True,
-                    organization__is_active=True,
-                )
-                .select_related("organization")
-                .first()
-            )
+        candidates = list(User.objects.filter(email__iexact=email)[:2])
+        user = candidates[0] if len(candidates) == 1 else None
+        if user and user.is_active and user.effective_status == User.STATUS_ACTIVE:
+            membership = _get_active_org_memberships(user).first()
             _send_password_reset_link(
                 user.email,
                 organization=getattr(membership, "organization", None),
@@ -490,13 +402,75 @@ class ForgotPasswordView(APIView):
         )
 
 
+def _complete_credential_link(request, token: str, password: str, *, reset_endpoint: bool) -> Response:
+    """Validate and consume a credential link as one account transaction."""
+
+    try:
+        with transaction.atomic():
+            link = resolve_credential_link(token, allow_reset=reset_endpoint, for_update=True)
+            user = link.user
+            active_memberships = list(_get_active_org_memberships(user))
+            # Keep the existing no-membership legacy allowance, but deny users
+            # whose existing memberships are all inactive before any write.
+            if (
+                not user.is_superuser
+                and not active_memberships
+                and _get_user_org_memberships(user).exists()
+            ):
+                return Response(
+                    {"detail": MSG_ORG_INACTIVE},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            user.set_password(password)
+            update_fields = ["password"]
+            if link.invite is not None:
+                user.is_active = True
+                user.status = User.STATUS_ACTIVE
+                update_fields.extend(["is_active", "status"])
+            user.save(update_fields=update_fields)
+
+            if link.invite is not None:
+                link.invite.is_used = True
+                link.invite.is_revoked = True
+                link.invite.save(update_fields=["is_used", "is_revoked"])
+
+            refresh = RefreshToken.for_user(user)
+            if reset_endpoint:
+                # Preserve the reset endpoint's existing scalar organization
+                # claims and top-level organizations response.
+                org_data = _build_orgs_payload(active_memberships, include_name=True)
+                for claim in ("org_id", "org_name", "role", "logo"):
+                    refresh[claim] = org_data[0][claim] if org_data else None
+                payload = {
+                    "access": str(refresh.access_token),
+                    "refresh": str(refresh),
+                    "user": UserSerializer(user).data,
+                    "organizations": org_data,
+                }
+            else:
+                # Preserve the accept-invite endpoint's organization-list
+                # claim, request-aware user serializer and last-login behavior.
+                refresh["organizations"] = [_build_org_data(member) for member in active_memberships]
+                update_last_login(None, user)
+                payload = {
+                    "refresh": str(refresh),
+                    "access": str(refresh.access_token),
+                    "user": UserSerializer(user, context={"request": request}).data,
+                }
+            return Response(payload, status=status.HTTP_200_OK)
+    except CredentialLinkError as error:
+        return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
+
 class ResetPasswordView(APIView):
     """
     POST /api/auth/reset-password/
-    Accepts a signed token from the password reset link and sets a new password.
+    Sets a new password after verifying a password reset link or persisted invitation.
     """
 
     permission_classes = [AllowAny]
+    authentication_classes = []
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "auth_token"
 
@@ -526,80 +500,13 @@ class ResetPasswordView(APIView):
         },
     )
     def post(self, request):
-        from .serializers import ResetPasswordSerializer
-        
         serializer = ResetPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        validated_data = getattr(serializer, "validated_data", {})
-        token = str(validated_data.get("token", ""))
-        password = str(validated_data.get("password", ""))
-
-        _, user, result = _validate_invite_token(token)
-        if isinstance(result, Response):
-            # If the token was not a valid invite token, _validate_invite_token
-            # will still accept a signed password reset token if the user exists.
-            return result
-
-        db_token = result
-        if not user:
-            return Response(
-                {"detail": MSG_USER_NOT_FOUND},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if not user.is_active and user.effective_status not in [User.STATUS_PENDING, User.STATUS_REINVITED]:
-            return Response(
-                {"detail": MSG_ACCOUNT_INACTIVE},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # Activate pending invite users when they reset their password via an
-        # invite link so the same frontend flow can support both invite and
-        # password reset tokens.
-        if user.effective_status in [User.STATUS_PENDING, User.STATUS_REINVITED]:
-            user.is_active = True
-            user.status = User.STATUS_ACTIVE
-
-        # Set the new password in the database
-        user.set_password(password)
-        user.save()
-
-        if db_token:
-            db_token.is_used = True
-            db_token.is_revoked = True
-            db_token.save(update_fields=["is_used", "is_revoked"])
-
-        # Generate JWT tokens
-        refresh = RefreshToken.for_user(user)
-
-        # Embed organization info
-        all_memberships = _get_user_org_memberships(user)
-        org_memberships = _get_active_org_memberships(user)
-
-        # Policy: If you are part of the organizational structure (have memberships),
-        # you must have at least one active membership in an active organization to login.
-        if not user.is_superuser and all_memberships.exists() and not org_memberships.exists():
-            return Response(
-                {"detail": MSG_ORG_INACTIVE},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        # Embed org_id, org_name, and role in the token
-        org_data = _build_orgs_payload(org_memberships, include_name=True)
-
-        refresh["org_id"] = org_data[0]["org_id"] if org_data else None
-        refresh["org_name"] = org_data[0]["org_name"] if org_data else None
-        refresh["role"] = org_data[0]["role"] if org_data else None
-        refresh["logo"] = org_data[0]["logo"] if org_data else None
-
-        return Response(
-            {
-                "access": str(refresh.access_token),
-                "refresh": str(refresh),
-                "user": UserSerializer(user).data,
-                "organizations": org_data,
-            },
-            status=status.HTTP_200_OK,
+        return _complete_credential_link(
+            request,
+            serializer.validated_data["token"],
+            serializer.validated_data["password"],
+            reset_endpoint=True,
         )
 
 
@@ -669,24 +576,33 @@ class LogoutView(viewsets.ViewSet):
     )
     @action(detail=False, methods=["post"])
     def logout(self, request):
-        try:
-            refresh_token = request.data.get("refresh")
-            if not refresh_token:
-                return Response(
-                    {"detail": "Refresh token is required."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            token = RefreshToken(refresh_token)
-            token.blacklist()
+        refresh_token = request.data.get("refresh") if isinstance(request.data, Mapping) else None
+        if not refresh_token:
             return Response(
-                {"detail": "Successfully logged out."},
-                status=status.HTTP_205_RESET_CONTENT,
-            )
-        except Exception:
-            return Response(
-                {"detail": "Invalid or expired token."},
+                {"detail": "Refresh token is required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        invalid_response = Response(
+            {"detail": "Invalid or expired token."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+        if not isinstance(refresh_token, str):
+            return invalid_response
+
+        try:
+            token = RefreshToken(refresh_token)
+            requester_id = getattr(request.user, api_settings.USER_ID_FIELD)
+            if str(token.get(api_settings.USER_ID_CLAIM)) != str(requester_id):
+                return invalid_response
+            token.blacklist()
+        except TokenError:
+            return invalid_response
+
+        return Response(
+            {"detail": "Successfully logged out."},
+            status=status.HTTP_205_RESET_CONTENT,
+        )
 
 
 # ── User ViewSet ──────────────────────────────────────────────────────────────
@@ -937,6 +853,8 @@ class UserViewSet(
                 status=status.HTTP_400_BAD_REQUEST,
             )
         with transaction.atomic():
+            # Keep the same user → invitation lock order as issuance and acceptance.
+            instance = get_object_or_404(User.objects.select_for_update(), pk=instance.pk)
             instance.organization_memberships.update(
                 is_active=False, is_deleted=True, deleted_at=timezone.now()
             )
@@ -985,10 +903,11 @@ class UserViewSet(
 class AcceptInviteView(APIView):
     """
     POST /api/auth/accept-invite/
-    Expects a signed token from the invite link and a new password. Sets the password and returns JWT tokens.
+    Consumes a persisted invitation, activates the pending account and returns JWT tokens.
     """
 
     permission_classes = [AllowAny]
+    authentication_classes = []
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "auth_token"
 
@@ -1014,66 +933,11 @@ class AcceptInviteView(APIView):
     def post(self, request):
         serializer = AcceptInviteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        validated_data = getattr(serializer, "validated_data", {})
-        token = str(validated_data.get("token", ""))
-        password = str(validated_data.get("password", ""))
-
-        _, user, result = _validate_invite_token(token)
-        if isinstance(result, Response):
-            return result
-        db_token = result
-
-        if not user:
-            return Response(
-                {"detail": MSG_USER_NOT_FOUND}, status=status.HTTP_400_BAD_REQUEST
-            )
-
-        if not user.is_active and user.effective_status not in [User.STATUS_PENDING, User.STATUS_REINVITED]:
-            return Response(
-                {"detail": MSG_ACCOUNT_INACTIVE},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # Set the new password
-        user.set_password(password)
-        user.is_active = True
-        user.status = User.STATUS_ACTIVE
-        user.save()
-
-        if db_token:
-            db_token.is_used = True
-            db_token.is_revoked = True
-            db_token.save(update_fields=['is_used', 'is_revoked'])
-
-        refresh = RefreshToken.for_user(user)
-
-        # Embed organization info
-        all_memberships = _get_user_org_memberships(user)
-        org_memberships = _get_active_org_memberships(user)
-
-        # Policy: If you are part of the organizational structure (have memberships),
-        # you must have at least one active membership in an active organization to login.
-        if not user.is_superuser and all_memberships.exists() and not org_memberships.exists():
-            return Response(
-                {"detail": MSG_ORG_INACTIVE},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        orgs_data = [_build_org_data(member) for member in org_memberships]
-        refresh["organizations"] = orgs_data
-
-        # Update last login
-        from django.contrib.auth.models import update_last_login
-
-        update_last_login(None,user)
-
-        return Response(
-            {
-                "refresh": str(refresh),
-                "access": str(refresh.access_token),
-                "user": UserSerializer(user, context={"request": request}).data,
-            },
-            status=status.HTTP_200_OK,
+        return _complete_credential_link(
+            request,
+            serializer.validated_data["token"],
+            serializer.validated_data["password"],
+            reset_endpoint=False,
         )
 
 

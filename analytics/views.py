@@ -1,28 +1,61 @@
 # SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-from datetime import date
-
-from django import db
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.db import models
 from rest_framework import views, response, status, permissions
 from analytics.models import DailyOrgMetrics, DailyBatchMetrics
 from organizations.models import Batch, BatchStudent, Organization, OrganizationMember
-from organizations.permissions import IsOrgAdmin
+from analytics.tasks import completable_nodes
 from gamification.models import GamificationProfile
-from curriculum.models import StudentNodeProgress, Course, Node
+from curriculum.models import StudentNodeProgress, Course
 from drf_spectacular.utils import extend_schema
 
 
+def _members_with_role(user, org_id, role):
+    return OrganizationMember.objects.filter(
+        user=user, organization_id=org_id,
+        is_active=True, user__is_active=True, user__is_deleted=False,
+        organization__is_active=True, organization__is_deleted=False,
+    ).filter(
+        models.Q(role__name=role, role__is_deleted=False)
+        | models.Q(roles__name=role, roles__is_deleted=False)
+    ).distinct()
+
+
+def _active_user(user):
+    return user.is_authenticated and user.is_active and not user.is_deleted
+
+
+def _can_read_batch_metrics(user, batch):
+    if not _active_user(user):
+        return False
+    if user.is_superuser or _members_with_role(user, batch.organization_id, 'org_admin').exists():
+        return True
+    teachers = _members_with_role(user, batch.organization_id, 'teacher')
+    teacher = teachers.first()
+    if teacher is None:
+        return False
+    if teachers.filter(batches__id=batch.id).exists():
+        return True
+    return Course.objects.filter(
+        organization_id=batch.organization_id, batches__id=batch.id,
+    ).filter(
+        models.Q(teachers__uuid=teacher.uuid) | models.Q(id=teacher.course_id)
+    ).exists()
+
+
 class AdminDashboardView(views.APIView):
-    # Org-level metrics are admin-only. IsOrgAdmin reads the organization from
-    # the ``org_id`` URL kwarg, so a member of another organization (or of none)
-    # cannot read this payload now that the route is actually reachable.
-    permission_classes = [permissions.IsAuthenticated, IsOrgAdmin]
+    permission_classes = [permissions.IsAuthenticated]
 
     @extend_schema(summary="Admin Dashboard Analytics Overview")
     def get(self, request, org_id):
-        # Fetch latest metrics assuming chronological order
+        if not _active_user(request.user) or not (
+            request.user.is_superuser or _members_with_role(request.user, org_id, 'org_admin').exists()
+        ):
+            return response.Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        get_object_or_404(Organization, id=org_id, is_active=True)
         metrics = DailyOrgMetrics.objects.filter(organization_id=org_id).first()
         if not metrics:
             return response.Response({"detail": "No metrics available yet."}, status=status.HTTP_404_NOT_FOUND)
@@ -41,10 +74,13 @@ class TeacherDashboardView(views.APIView):
 
     @extend_schema(summary="Teacher Dashboard Batch Analytics")
     def get(self, request, org_id, batch_id):
-        metrics = DailyBatchMetrics.objects.filter(
-            batch_id=batch_id,
-            batch__organization_id=org_id,
-        ).first()
+        batch = get_object_or_404(
+            Batch, id=batch_id, organization_id=org_id,
+            is_active=True, organization__is_active=True, organization__is_deleted=False,
+        )
+        if not _can_read_batch_metrics(request.user, batch):
+            return response.Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        metrics = DailyBatchMetrics.objects.filter(batch=batch).first()
         if not metrics:
             return response.Response({"detail": "No metrics available yet."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -62,12 +98,16 @@ class StudentDashboardView(views.APIView):
     @extend_schema(summary="Student Gamified Dashboard")
     def get(self, request, org_id):
         user = request.user
-        today = date.today()
+        today = timezone.localdate()
 
         membership = OrganizationMember.objects.filter(
             user=user,
             organization_id=org_id,
+            organization__is_active=True,
+            organization__is_deleted=False,
             is_active=True,
+            user__is_active=True,
+            user__is_deleted=False,
         ).first()
 
         if not membership:
@@ -102,57 +142,48 @@ class StudentDashboardView(views.APIView):
             batch__start_date__lte=today,
             batch__end_date__gte=today,
         ).select_related("batch")
-        enrolled_course_ids = self._get_enrolled_course_ids(user, org_id, enrollment_qs)
+        enrolled_course_ids = self._get_enrolled_course_ids(org_id, enrollment_qs)
         courses = Course.objects.filter(id__in=enrolled_course_ids, organization_id=org_id, status='Published').distinct()
 
+        nodes = completable_nodes(org_id).filter(module__course_id__in=courses.values('id'))
+        node_course_field = 'module__course_id'
+        total_by_course = dict(
+            nodes.order_by().values(node_course_field).annotate(
+                count=models.Count('id', distinct=True),
+            ).values_list(node_course_field, 'count')
+        )
+        progress_qs = StudentNodeProgress.objects.filter(
+            student=membership, node__in=nodes,
+        )
+        completed_by_course = dict(
+            progress_qs.filter(status='Completed').values('node__module__course_id').annotate(
+                count=models.Count('id'),
+            ).order_by().values_list('node__module__course_id', 'count')
+        )
+
         progress_data = []
-        total_nodes_all_courses = 0
-        completed_nodes_all_courses = 0
-
-        for course in courses:
-            nodes_with_content = Node.objects.filter(module__course=course).filter(
-                models.Q(learning_material__isnull=False) | 
-                models.Q(task__isnull=False) | 
-                models.Q(assessment__isnull=False) | 
-                models.Q(quizzes__isnull=False)
-            ).distinct()
-            
-            total_nodes = nodes_with_content.count()
-            if total_nodes == 0:
-                continue
-
-            completed_nodes = StudentNodeProgress.objects.filter(
-                student=membership,
-                node__in=nodes_with_content,
-                status="Completed",
-            ).count()
-
-            perc = round((completed_nodes / total_nodes) * 100) if total_nodes > 0 else 0
-
-            total_nodes_all_courses += total_nodes
-            completed_nodes_all_courses += completed_nodes
+        for course in courses.order_by('id'):
+            total = total_by_course.get(course.id, 0)
+            completed = completed_by_course.get(course.id, 0)
             progress_data.append({
                 "course_id": course.id,
                 "course_title": course.title,
-                "completion_percentage": perc,
+                "completion_percentage": round(completed / total * 100) if total else 0,
             })
 
+        total_nodes_all_courses = sum(total_by_course.values())
         overall_completion_percentage = (
-            round((completed_nodes_all_courses / total_nodes_all_courses) * 100)
+            round(sum(completed_by_course.values()) / total_nodes_all_courses * 100)
             if total_nodes_all_courses
             else 0
         )
 
-        # 2. Last Accessed Node (Resume Learning)
-        last_accessed = StudentNodeProgress.objects.filter(
-            student=membership,
-            node__module__course__organization_id=org_id
-        ).order_by("-last_accessed").first()
+        # 2. Last accessed assigned node (Resume Learning)
+        last_accessed = progress_qs.order_by("-last_accessed", "-id").first()
 
         # 3. Points and rank
         profile = GamificationProfile.objects.filter(
-            organization_member__user=user,
-            organization_member__organization_id=org_id
+            organization_member=membership
         ).order_by('-total_points').first()
 
         pts = profile.total_points if profile else 0
@@ -164,6 +195,7 @@ class StudentDashboardView(views.APIView):
         certs_qs = Certificate.objects.filter(
             student=user,
             organization_id=org_id,
+            course__organization_id=org_id,
             is_deleted=False
         ).select_related('course', 'organization', 'template', 'student').order_by('-issued_at')
 
@@ -180,7 +212,7 @@ class StudentDashboardView(views.APIView):
             "cards": cards,
             "upcoming_mandatory_due_dates": [],
             "progress": progress_data,
-            "resume_learning_node_id": last_accessed.node.id if last_accessed else None,
+            "resume_learning_node_id": last_accessed.node_id if last_accessed else None,
             "gamification": {
                 "points": pts,
                 "level": lvl,
@@ -189,7 +221,7 @@ class StudentDashboardView(views.APIView):
             "certificates": CertificateSerializer(certs_qs, many=True, context={'request': request}).data,
         })
 
-    def _get_enrolled_course_ids(self, user, org_id, enrollment_qs):
+    def _get_enrolled_course_ids(self, org_id, enrollment_qs):
         direct_course_ids = set(
             enrollment_qs.exclude(course_id__isnull=True).values_list("course_id", flat=True)
         )
@@ -200,10 +232,4 @@ class StudentDashboardView(views.APIView):
                 batches__id__in=batch_ids,
             ).values_list("id", flat=True)
         )
-        progress_course_ids = set(
-            StudentNodeProgress.objects.filter(
-                student=user,
-                node__module__course__organization_id=org_id,
-            ).values_list("node__module__course_id", flat=True)
-        )
-        return direct_course_ids | batch_course_ids | progress_course_ids
+        return direct_course_ids | batch_course_ids

@@ -6,8 +6,6 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom'
 import type { LoginResponse } from '@/lib/api/auth'
 
-vi.mock('@/assets/vsph-logo-white.webp', () => ({ default: 'logo' }))
-vi.mock('@/assets/vsph-mark.webp', () => ({ default: 'mark' }))
 
 vi.mock('@/lib/constants', () => ({
   ROLE_PATHS: {
@@ -96,40 +94,114 @@ function renderLogin() {
 
 function submit(email: string, password: string) {
   fireEvent.change(screen.getByLabelText(/email/i), { target: { value: email } })
-  fireEvent.change(screen.getByLabelText(/password/i), { target: { value: password } })
+  // Anchored: the password-visibility toggle also carries an accessible name
+  // containing "password" ("Show password"), so match the field's exact label.
+  fireEvent.change(screen.getByLabelText(/^password$/i), { target: { value: password } })
   fireEvent.click(screen.getByRole('button', { name: /^sign in$/i }))
 }
 
 describe('Login', () => {
-  it('validates missing email/password', () => {
+  it('validates missing fields inline, focuses the first invalid field and clears each error on edit', () => {
     renderLogin()
-    fireEvent.click(screen.getByRole('button', { name: /^sign in$/i }))
-    expect(vi.mocked(showToast)).toHaveBeenCalledWith('Please enter email and password.', 'warning')
+    const email = screen.getByLabelText(/^email$/i)
+    const password = screen.getByLabelText(/^password$/i)
+    const signIn = screen.getByRole('button', { name: /^sign in$/i })
+    fireEvent.click(signIn)
+
+    expect(email).toHaveAttribute('aria-invalid', 'true')
+    expect(email).toHaveAccessibleDescription('Enter your email address.')
+    expect(screen.getByText('Enter your email address.')).toBeVisible()
+    expect(password).toHaveAttribute('aria-invalid', 'true')
+    expect(password).toHaveAccessibleDescription('Enter your password.')
+    expect(screen.getByText('Enter your password.')).toBeVisible()
+    expect(email).toHaveFocus()
+    expect(loginApi).not.toHaveBeenCalled()
+    expect(showToast).not.toHaveBeenCalled()
+
+    fireEvent.change(email, { target: { value: 'user@example.com' } })
+    expect(email).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.queryByText('Enter your email address.')).not.toBeInTheDocument()
+    expect(password).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.click(signIn)
+    expect(password).toHaveFocus()
+
+    fireEvent.change(password, { target: { value: 'secret-value' } })
+    expect(password).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.queryByText('Enter your password.')).not.toBeInTheDocument()
+  })
+
+  it('shows an accessible invalid email message before calling the API', () => {
+    renderLogin()
+    submit('not-an-email', 'p')
+    const email = screen.getByLabelText(/^email$/i)
+    expect(email).toHaveAttribute('aria-invalid', 'true')
+    expect(email).toHaveAccessibleDescription('Enter a valid email address.')
+    expect(screen.getByText('Enter a valid email address.')).toBeVisible()
+    expect(email).toHaveFocus()
+    expect(loginApi).not.toHaveBeenCalled()
   })
 
   it('toggles password visibility', () => {
     renderLogin()
-    const pwdEl = screen.getByLabelText(/password/i)
-    expect(pwdEl instanceof HTMLInputElement).toBe(true)
-    if (!(pwdEl instanceof HTMLInputElement)) return
-    const pwd = pwdEl
-    expect(pwd.type).toBe('password')
-    const wrapper = pwd.closest('div')
-    expect(wrapper).toBeTruthy()
-    const toggleEl = wrapper?.querySelector('button[type="button"]') ?? null
-    const toggle = toggleEl instanceof HTMLButtonElement ? toggleEl : null
-    expect(toggle).toBeTruthy()
-    if (toggle) fireEvent.click(toggle)
-    const pwdEl2 = screen.getByLabelText(/password/i)
-    expect(pwdEl2 instanceof HTMLInputElement).toBe(true)
-    if (pwdEl2 instanceof HTMLInputElement) expect(pwdEl2.type).toBe('text')
+    const password = screen.getByLabelText(/^password$/i)
+    expect(password).toHaveAttribute('type', 'password')
+    fireEvent.change(password, { target: { value: 'secret-value' } })
+    const toggle = screen.getByRole('button', { name: 'Show password' })
+    expect(toggle).toHaveAttribute('aria-controls', 'password')
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(toggle)
+    expect(screen.getByRole('button', { name: 'Show password' })).toBe(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(password).toHaveAttribute('type', 'text')
+    expect(password).toHaveValue('secret-value')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(password).toHaveAttribute('type', 'password')
+    expect(password).toHaveValue('secret-value')
+    expect(loginApi).not.toHaveBeenCalled()
   })
 
-  it('handles login error and shows toast', async () => {
+  it('keeps login failures visible and announced without discarding inputs', async () => {
     vi.mocked(loginApi).mockRejectedValueOnce(new Error('bad creds'))
     renderLogin()
     submit('a@test.com', 'p')
-    await waitFor(() => expect(vi.mocked(showToast)).toHaveBeenCalledWith('bad creds', 'error'))
+    const alert = screen.getByRole('alert')
+    await waitFor(() => expect(alert).toHaveTextContent('bad creds'))
+    expect(alert).toBeVisible()
+    expect(screen.getByLabelText(/^email$/i)).toHaveValue('a@test.com')
+    expect(screen.getByLabelText(/^password$/i)).toHaveValue('p')
+    expect(showToast).not.toHaveBeenCalled()
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the submit action focusable and blocks repeat submissions until login settles', async () => {
+    let rejectLogin!: (error: Error) => void
+    vi.mocked(loginApi).mockReturnValueOnce(new Promise<LoginResponse>((_, reject) => {
+      rejectLogin = reject
+    }))
+    renderLogin()
+    const signIn = screen.getByRole('button', { name: /^sign in$/i })
+    signIn.focus()
+    submit('a@test.com', 'p')
+
+    const pendingButton = screen.getByRole('button', { name: /signing in/i })
+    expect(pendingButton).not.toBeDisabled()
+    expect(pendingButton).toHaveAttribute('aria-disabled', 'true')
+    expect(pendingButton).toHaveAttribute('aria-busy', 'true')
+    expect(pendingButton).toHaveFocus()
+    fireEvent.click(pendingButton)
+    fireEvent.submit(screen.getByRole('form', { name: 'Welcome Back!' }))
+    expect(loginApi).toHaveBeenCalledTimes(1)
+
+    rejectLogin(new Error('bad creds'))
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('bad creds')
+      const settledButton = screen.getByRole('button', { name: /^sign in$/i })
+      expect(settledButton).toBeEnabled()
+      expect(settledButton).not.toHaveAttribute('aria-disabled', 'true')
+      expect(settledButton).not.toHaveAttribute('aria-busy', 'true')
+      expect(settledButton).toHaveFocus()
+    })
   })
 
   it('navigates immediately for single-role login', async () => {
@@ -156,8 +228,52 @@ describe('Login', () => {
     renderLogin()
     submit('m@test.com', 'p')
 
-    await waitFor(() => expect(screen.getByText(/continue as/i)).toBeTruthy())
+    const dialog = await screen.findByRole('dialog', { name: 'Continue as' })
+    expect(dialog).toHaveAccessibleDescription(/pick a workspace to enter/i)
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement))
     fireEvent.click(screen.getByRole('button', { name: /organization admin/i }))
+    expect(replaceMock).toHaveBeenCalledWith('/org-admin/home')
+  })
+
+
+  it('moves focus to the new dialog heading while choosing a role and organization', async () => {
+    const longOrgName = `Second Org ${'TrainingCenter'.repeat(12)}`
+    vi.mocked(loginApi).mockResolvedValueOnce(makeLoginResponse({
+      roles: ['org_admin', 'student'],
+      organizations: [
+        { id: 1, name: 'First Org', role: 'org_admin' },
+        { id: 2, name: longOrgName, role: 'org_admin', logo: '/media/qa-second-org.svg' },
+      ],
+    }))
+    renderLogin()
+    submit('x@test.com', 'p')
+
+    await screen.findByRole('dialog', { name: 'Continue as' })
+    fireEvent.click(screen.getByRole('button', { name: /organization admin/i }))
+    expect(screen.getByRole('dialog', { name: 'Select organization' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Select organization' })).toHaveFocus()
+
+    fireEvent.click(screen.getByRole('button', { name: /back to roles/i }))
+    expect(screen.getByRole('heading', { name: 'Continue as' })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: /organization admin/i }))
+    const secondOrg = screen.getByRole('button', { name: /second org/i })
+    const orgLogo = secondOrg.querySelector('img')
+    expect(orgLogo).toHaveAttribute('src', 'http://localhost:3000/media/qa-second-org.svg')
+    expect(orgLogo).toHaveAttribute('alt', '')
+    expect(orgLogo).toHaveAttribute('draggable', 'false')
+    expect(orgLogo).toHaveClass('select-none')
+    if (!orgLogo) throw new Error('Expected resolved organization logo')
+    expect(fireEvent.dragStart(orgLogo)).toBe(false)
+    fireEvent.error(orgLogo)
+    expect(secondOrg.querySelector('img')).not.toBeInTheDocument()
+    expect(screen.getByText(longOrgName)).toBeVisible()
+    expect(secondOrg).toHaveAccessibleName(new RegExp(longOrgName))
+    fireEvent.click(secondOrg)
+
+    expect(auth.setStoredOrganizations).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: 2, name: longOrgName }),
+      expect.objectContaining({ id: 1, name: 'First Org' }),
+    ])
     expect(replaceMock).toHaveBeenCalledWith('/org-admin/home')
   })
 })

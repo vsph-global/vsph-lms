@@ -1,0 +1,73 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.artwork {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: #030918;
+}
+
+/* A stationary dot screen remains when WebGL or animation is unavailable. */
+.artwork::before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background:
+    linear-gradient(180deg, #030918, transparent 17%, transparent 90%, #030918),
+    radial-gradient(ellipse 60% 42% at 42% 73%, rgb(80 192 232 / 30%), transparent 82%),
+    linear-gradient(142deg,
+      #030918 8%,
+      #071c36 35%,
+      #003a7a 49%,
+      #0069c8 55%,
+      #48b6da 63%,
+      #137ab0 72%,
+      #00255a 81%,
+      #030918 95%);
+  --dot-mask: radial-gradient(circle, #000 1.8px, transparent 2.1px);
+  mask-image: var(--dot-mask), var(--dot-mask);
+  mask-size: 5.8px 10.0459px;
+  mask-position: 0 0, 2.9px 5.02295px;
+  mask-repeat: repeat;
+}
+
+.canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.canvas[data-ready="true"] {
+  opacity: 1;
+}
+
+/* Intentional crop of the same diagonal tide for the shallow mobile panel. */
+@media (max-width: 959px) {
+  .artwork::before {
+    background:
+      linear-gradient(180deg, #030918, transparent 55%),
+      radial-gradient(ellipse at 80% 72%, rgb(80 192 232 / 34%), transparent 64%),
+      linear-gradient(156deg,
+        #030918 12%,
+        #051a35 30%,
+        #003a7a 48%,
+        #0069c8 59%,
+        #48b6da 72%,
+        #146d9b 85%,
+        #00255a 100%);
+  }
+}
+
+@media (max-width: 959px), (prefers-reduced-motion: reduce) {
+  .canvas {
+    display: none;
+  }
+}

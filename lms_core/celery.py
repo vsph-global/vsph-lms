@@ -6,6 +6,7 @@ import sys
 import platform
 import multiprocessing
 from celery import Celery
+from celery.schedules import crontab
 
 # On macOS, force "spawn" start method to avoid fork safety issues with Python 3.13+ in Celery workers
 if platform.system() == "Darwin":
@@ -36,6 +37,12 @@ app.conf.update(
     task_time_limit=90,
     task_acks_late=True,
     result_expires=3600,
+    beat_schedule={
+        "daily-analytics-snapshot": {
+            "task": "analytics.tasks.calculate_daily_analytics",
+            "schedule": crontab(hour=0, minute=5),
+        },
+    },
 )
 
 

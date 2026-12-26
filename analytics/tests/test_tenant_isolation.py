@@ -1,84 +1,122 @@
 # SPDX-FileCopyrightText: 2026 Pace Wisdom Solutions Pvt. Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tenant-isolation regression tests for the analytics dashboards.
-
-These exercise the views over HTTP (via the URL router) rather than calling
-``view.get()`` directly, so that permission classes and URL kwargs are applied
-exactly as they are in production.
-"""
+"""Tenant and role regressions exercised through resolved HTTP routes."""
 import datetime
 
 import pytest
+from django.urls import reverse
 from rest_framework.test import APIClient
 
 from analytics.models import DailyBatchMetrics
-from organizations.models import Organization, Batch, OrganizationMember
+from accounts.models import User
+from curriculum.models import Course
+from organizations.models import Organization, Batch, OrganizationMember, BatchStudent
 from rbac.models import Role
-from django.contrib.auth import get_user_model
 
 pytestmark = pytest.mark.django_db
-User = get_user_model()
-
-TEST_CREDENTIAL = "p"
 
 
-def _member_of(org, email):
-    """Create an active member of ``org`` and return the underlying user."""
-    user = User.objects.create_user(email, TEST_CREDENTIAL)
-    role, _ = Role.objects.get_or_create(name="student")
-    OrganizationMember.objects.create(
-        user=user, organization=org, role=role, is_active=True
-    )
-    return user
-
-
-def test_batch_analytics_rejects_batch_from_another_organization():
-    """A batch belonging to another org must not be readable through org_id."""
-    org_a = Organization.objects.create(name="OrgA", contact_email="a@o.com")
-    org_b = Organization.objects.create(name="OrgB", contact_email="b@o.com")
-
+@pytest.fixture
+def dashboard():
+    org = Organization.objects.create(name='Own', contact_email='own@example.com')
+    other = Organization.objects.create(name='Other', contact_email='other@example.com')
     today = datetime.date.today()
-    batch_b = Batch.objects.create(
-        organization=org_b, name="Batch B", start_date=today, end_date=today
-    )
+    batch = Batch.objects.create(organization=org, name='Batch', start_date=today, end_date=today)
     DailyBatchMetrics.objects.create(
-        batch=batch_b,
-        date=today,
-        avg_assignment_score=88.8,
-        top_drop_off_node_id=7,
-        students_at_risk_count=5,
-    )
-
-    client = APIClient()
-    client.force_authenticate(user=_member_of(org_a, "attacker@a.com"))
-
-    resp = client.get(f"/api/organizations/{org_a.id}/batches/{batch_b.id}/analytics/")
-
-    assert resp.status_code == 404
-    assert "avg_assignment_score" not in resp.data
-
-
-def test_batch_analytics_returns_metrics_for_own_organization():
-    """The same endpoint still works for a batch that does belong to the org."""
-    org = Organization.objects.create(name="OrgOwn", contact_email="own@o.com")
-
-    today = datetime.date.today()
-    batch = Batch.objects.create(
-        organization=org, name="Own Batch", start_date=today, end_date=today
-    )
-    DailyBatchMetrics.objects.create(
-        batch=batch,
-        date=today,
-        avg_assignment_score=42.0,
-        top_drop_off_node_id=3,
+        batch=batch, date=today, avg_assignment_score=42, top_drop_off_node_id=3,
         students_at_risk_count=1,
     )
+    return org, other, batch
 
+
+def _user_in_org(org, role_name, *, active=True, user_active=True):
+    user = User.objects.create_user(f'{role_name}-{org.id}@example.com', 'test')
+    user.is_active = user_active
+    user.save()
+    role, _ = Role.objects.get_or_create(name=role_name)
+    member = OrganizationMember.objects.create(user=user, organization=org, role=role, is_active=active)
+    return member
+
+
+def _get(org, batch, user=None):
     client = APIClient()
-    client.force_authenticate(user=_member_of(org, "member@own.com"))
+    if user is not None:
+        client.force_authenticate(user=user)
+    return client.get(reverse('teacher_dashboard', args=[org.id, batch.id]))
 
-    resp = client.get(f"/api/organizations/{org.id}/batches/{batch.id}/analytics/")
 
-    assert resp.status_code == 200
-    assert resp.data["avg_assignment_score"] == 42.0
+def test_batch_analytics_rejects_mismatched_batch_parent(dashboard):
+    _, other, batch = dashboard
+    member = _user_in_org(other, 'org_admin')
+    resp = _get(other, batch, member.user)
+    assert resp.status_code == 404
+    assert 'avg_assignment_score' not in resp.data
+
+
+@pytest.mark.parametrize('role,assign,expected', [
+    ('org_admin', None, 200),
+    ('teacher', 'batch', 200),
+    ('teacher', 'course', 200),
+    ('teacher', 'direct-course', 200),
+    ('teacher', None, 403),
+    ('student', 'enrolled', 403),
+])
+def test_batch_analytics_staff_policy(dashboard, role, assign, expected):
+    org, _, batch = dashboard
+    member = _user_in_org(org, role)
+    if assign == 'batch':
+        member.batches.add(batch)
+    elif assign in ('course', 'direct-course'):
+        course = Course.objects.create(organization=org, title='Assigned')
+        batch.courses.add(course)
+        if assign == 'course':
+            course.teachers.add(member)
+        else:
+            member.course = course
+            member.save()
+    elif assign == 'enrolled':
+        BatchStudent.objects.create(batch=batch, student=member)
+    resp = _get(org, batch, member.user)
+    assert resp.status_code == expected
+    if expected == 200:
+        assert resp.data['avg_assignment_score'] == 42
+    else:
+        assert 'avg_assignment_score' not in resp.data
+
+
+def test_batch_analytics_secondary_staff_role_is_recognized(dashboard):
+    org, _, batch = dashboard
+    member = _user_in_org(org, 'student')
+    teacher, _ = Role.objects.get_or_create(name='teacher')
+    member.roles.add(teacher)
+    member.batches.add(batch)
+    assert _get(org, batch, member.user).status_code == 200
+
+
+@pytest.mark.parametrize('which', ['other-org', 'no-membership', 'inactive-membership', 'inactive-user', 'deleted-membership'])
+def test_batch_analytics_denies_unrelated_or_inactive_caller(dashboard, which):
+    org, other, batch = dashboard
+    if which == 'no-membership':
+        user = User.objects.create_user('outside@example.com', 'test')
+    else:
+        member = _user_in_org(other if which == 'other-org' else org, 'org_admin',
+                              active=which != 'inactive-membership', user_active=which != 'inactive-user')
+        user = member.user
+        if which == 'deleted-membership':
+            member.delete()
+    resp = _get(org, batch, user)
+    assert resp.status_code == 403
+    assert 'avg_assignment_score' not in resp.data
+
+
+def test_batch_analytics_requires_authentication_and_active_batch_org(dashboard):
+    org, _, batch = dashboard
+    assert _get(org, batch).status_code == 401
+    user = User.objects.create_superuser('admin@example.com', 'test')
+    assert _get(org, batch, user).status_code == 200
+    Batch.objects.filter(id=batch.id).update(is_active=False)
+    assert _get(org, batch, user).status_code == 404
+    Batch.objects.filter(id=batch.id).update(is_active=True)
+    Organization.objects.filter(id=org.id).update(is_active=False)
+    assert _get(org, batch, user).status_code == 404

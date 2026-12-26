@@ -167,6 +167,7 @@ class OrganizationViewSet(
             is_active=True,
             members__user=user,
             members__is_active=True,
+            members__is_deleted=False,
         ).distinct()
 
     def perform_destroy(self, instance):

@@ -28,6 +28,8 @@ class IsOrgAdminOrTeacher(permissions.BasePermission):
         return OrganizationMember.objects.filter(
             user=request.user,
             organization_id=org_id,
+            organization__is_active=True,
+            organization__is_deleted=False,
             role__name__in=["org_admin", "teacher"],
             is_active=True,
         ).exists()
@@ -51,6 +53,8 @@ class IsOrgAdmin(permissions.BasePermission):
         return OrganizationMember.objects.filter(
             user=request.user,
             organization_id=org_id,
+            organization__is_active=True,
+            organization__is_deleted=False,
             role__name="org_admin",
             is_active=True,
         ).exists()
@@ -70,6 +74,8 @@ class IsOrgAdminOrTeacherOrEnrolledStudent(permissions.BasePermission):
         is_staff = OrganizationMember.objects.filter(
             user=request.user,
             organization_id=org_id,
+            organization__is_active=True,
+            organization__is_deleted=False,
             role__name__in=["org_admin", "teacher"],
             is_active=True,
         ).exists()
@@ -86,6 +92,8 @@ class IsOrgAdminOrTeacherOrEnrolledStudent(permissions.BasePermission):
         membership = OrganizationMember.objects.filter(
             user=request.user,
             organization_id=org_id,
+            organization__is_active=True,
+            organization__is_deleted=False,
             is_active=True,
         ).first()
         if not membership:

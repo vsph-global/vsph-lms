@@ -108,6 +108,7 @@ def setup_data():
         student=student_user,
         status="Failed",
         passed=False,
+        attempt_number=2,
         score=20.0,
         total_questions=10,
         correct_answers=2
