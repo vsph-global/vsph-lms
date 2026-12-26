@@ -17,6 +17,7 @@ export default defineConfig({
       "@": resolve(__dirname, "./src"),
     },
   },
+  base: '/lms/',
   server: {
     // strictPort:false lets Vite fall back to the next free port if 5173 is taken.
     port: 5173,
