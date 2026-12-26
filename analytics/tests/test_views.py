@@ -148,22 +148,22 @@ def test_analytics_permissions():
     response = client.get(f"/lms/api/organizations/{org.id}/analytics/overview/")
     assert response.status_code in (200, 404)
 
-def test_preexisting_public_urls_are_unchanged():
+def test_public_urls_resolve_to_expected_handlers():
     """Contract guard for external API consumers (web + mobile clients).
 
-    These three URLs are public API surface and must keep resolving to the
-    same handlers they did before the admin dashboard was given its own
-    non-colliding path. ``analytics/overview`` in particular has always been
-    served by OrganizationViewSet, never by AdminDashboardView.
+    These three URLs are public API surface and must keep resolving to their
+    intended handlers after the API was namespaced under /lms/api/.
+    ``analytics/overview`` in particular has always been served by
+    OrganizationViewSet, never by AdminDashboardView.
     """
     expected = {
-        '/api/organizations/1/analytics/overview/': (
+        '/lms/api/organizations/1/analytics/overview/': (
             'organizations.views.OrganizationViewSet', {'pk': '1'},
         ),
-        '/api/organizations/1/batches/2/analytics/': (
+        '/lms/api/organizations/1/batches/2/analytics/': (
             'analytics.views.TeacherDashboardView', {'org_id': 1, 'batch_id': 2},
         ),
-        '/api/organizations/1/students/me/dashboard/': (
+        '/lms/api/organizations/1/students/me/dashboard/': (
             'analytics.views.StudentDashboardView', {'org_id': 1},
         ),
     }

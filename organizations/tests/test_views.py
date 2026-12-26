@@ -123,7 +123,7 @@ def test_organization_member_create(_mock_send_invite):
     from rbac.models import Role
     Role.objects.get_or_create(name="teacher", defaults={"description": "Teacher"})
     response = client.post(
-        f"/api/organizations/{org.id}/members/",
+        f"/lms/api/organizations/{org.id}/members/",
         {"user_email": "member@org.com", "role_name": "teacher"},
         format='json'
     )
@@ -142,7 +142,7 @@ def test_organization_member_permissions(_mock_send_invite):
     from rbac.models import Role
     Role.objects.get_or_create(name="teacher", defaults={"description": "Teacher"})
     response = client.post(
-        f"/api/organizations/{org.id}/members/",
+        f"/lms/api/organizations/{org.id}/members/",
         {"user_email": "member@org.com", "role_name": "teacher"},
         format='json'
     )
@@ -151,7 +151,7 @@ def test_organization_member_permissions(_mock_send_invite):
     user.is_superuser = True
     user.save()
     response = client.post(
-        f"/api/organizations/{org.id}/members/",
+        f"/lms/api/organizations/{org.id}/members/",
         {"user_email": "member@org.com", "role_name": "teacher"},
         format='json'
     )
@@ -172,6 +172,6 @@ def test_organization_retrieve():
     role, _ = Role.objects.get_or_create(name="org_admin", defaults={"description": "Org Admin"})
     OrganizationMember.objects.create(organization=org, user=user, role=role)
 
-    response = client.get(f"/api/organizations/{org.id}/")
+    response = client.get(f"/lms/api/organizations/{org.id}/")
     assert response.status_code == status.HTTP_200_OK
     assert response.data.get("name") == "Test Org"

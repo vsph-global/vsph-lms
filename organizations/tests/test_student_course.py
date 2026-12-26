@@ -38,7 +38,7 @@ def test_bulk_add_students_with_course(api_client, setup_data):
     admin, org, batch, course = setup_data
     api_client.force_authenticate(user=admin)
     
-    url = f"/api/organizations/{org.id}/batches/{batch.id}/students/"
+    url = f"/lms/api/organizations/{org.id}/batches/{batch.id}/students/"
     data = {
         "students": [
             {
@@ -73,7 +73,7 @@ def test_individual_course_update(api_client, setup_data):
     member = OrganizationMember.objects.create(organization=org, user=student, role=Role.objects.get(name='student'))
     bs = BatchStudent.objects.create(batch=batch, student=member, course=course)
     
-    url = f"/api/organizations/{org.id}/batches/{batch.id}/students/{student.id}/"
+    url = f"/lms/api/organizations/{org.id}/batches/{batch.id}/students/{student.id}/"
     data = {
         "course": course2.id
     }
@@ -97,7 +97,7 @@ def test_course_validation_cross_org(api_client, setup_data):
     
     api_client.force_authenticate(user=admin)
     
-    url = f"/api/organizations/{org.id}/batches/{batch.id}/students/"
+    url = f"/lms/api/organizations/{org.id}/batches/{batch.id}/students/"
     data = {
         "students": [
             {

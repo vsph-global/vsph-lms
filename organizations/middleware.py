@@ -7,11 +7,11 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .models import AuditLog, Organization
 
-ORG_PATH_RE = re.compile(r"^/api/organizations/(\d+)/")
-NODE_PATH_RE = re.compile(r"^/api/nodes/(\d+)/")
-QUIZ_PATH_RE = re.compile(r"^/api/quizzes/(\d+)/")
+ORG_PATH_RE = re.compile(r"^/lms/api/organizations/(\d+)/")
+NODE_PATH_RE = re.compile(r"^/lms/api/nodes/(\d+)/")
+QUIZ_PATH_RE = re.compile(r"^/lms/api/quizzes/(\d+)/")
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-SKIP_PREFIXES = ("/api/schema", "/api/docs", "/api/redoc")
+SKIP_PREFIXES = ("/lms/api/schema", "/lms/api/docs", "/lms/api/redoc")
 ACTION_BY_METHOD = {"POST": "Created", "PUT": "Updated", "PATCH": "Updated", "DELETE": "Deleted"}
 
 
@@ -31,7 +31,7 @@ class AuditLogMiddleware:
         return response
 
     def _record(self, request, response):
-        if request.method not in MUTATING_METHODS or not request.path.startswith("/api/"):
+        if request.method not in MUTATING_METHODS or not request.path.startswith("/lms/api/"):
             return
         if request.path.startswith(SKIP_PREFIXES):
             return
