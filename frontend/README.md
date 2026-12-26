@@ -49,7 +49,7 @@ npm run preview            # Preview a production build locally
 `Dockerfile` has three targets: `dev` (used by `docker-compose.yml` for hot reload), `build` (runs `npm run build`), and `production` (default final stage, serves `dist/` with nginx). Build and run the production image:
 
 ```bash
-docker build -t lms-frontend --build-arg VITE_API_BASE_URL=https://api.example.com/api ./frontend
+docker build -t lms-frontend --build-arg VITE_API_BASE_URL=https://api.example.com/lms/api ./frontend
 docker run --rm -p 8080:80 lms-frontend
 ```
 
@@ -60,7 +60,7 @@ docker run --rm -p 8080:80 lms-frontend
 All variables must be prefixed with `VITE_` — Vite strips anything else from the browser bundle.
 
 ```env
-VITE_API_BASE_URL=   # Backend API base, e.g. http://localhost:8000/api
+VITE_API_BASE_URL=   # Backend API base, e.g. http://localhost:8000/lms/api
 VITE_CSRFTOKEN=       # Optional — static CSRF token override for non-browser/dev setups
 ```
 

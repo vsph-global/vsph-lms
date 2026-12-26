@@ -153,8 +153,9 @@ services:
     environment:
       # Baked into the browser bundle, so it must be a URL the BROWSER can reach
       # — hence localhost and the published port, not the "backend" service name.
-      # The /api suffix matches where lms_core/urls.py mounts the API.
-      VITE_API_BASE_URL: http://localhost:${BACKEND_PORT:-8010}/api
+      # The /lms/api suffix matches where lms_core/urls.py mounts the API
+      # (namespaced under /lms/api/ per ticket 003).
+      VITE_API_BASE_URL: http://localhost:${BACKEND_PORT:-8010}/lms/api
       # Bind-mounted source on macOS/Windows needs polling for file watching.
       CHOKIDAR_USEPOLLING: "true"
     volumes:
