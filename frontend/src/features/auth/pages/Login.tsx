@@ -132,7 +132,7 @@ export default function Login() {
     setStep("role");
     setSelectedRole(null);
     const basePath = ROLE_PATHS[role] || "/student";
-    window.location.replace(`${basePath}/home`);
+    window.location.replace(`/lms${basePath}/home`);
   };
 
   // Opens the "Continue as" modal when the user needs to disambiguate a role
@@ -258,7 +258,7 @@ export default function Login() {
 
       appendLoginAudit(trimmedEmail, true);
       const basePath = ROLE_PATHS[defaultRole] || "/student";
-      window.location.replace(`${basePath}/home`);
+      window.location.replace(`/lms${basePath}/home`);
     } catch (err) {
       setFormError(err instanceof Error && err.message ? err.message : "Login failed. Please try again.");
     } finally {
