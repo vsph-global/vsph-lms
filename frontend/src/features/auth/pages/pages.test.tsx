@@ -336,7 +336,7 @@ describe('Login', () => {
     fireEvent.change(inputs[1], { target: { value: 'password123' } })
     fireEvent.click(within(container).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => {
-      expect(replaceMock).toHaveBeenCalledWith('/student/home')
+      expect(replaceMock).toHaveBeenCalledWith('/lms/student/home')
     })
   })
 
@@ -363,7 +363,7 @@ describe('Login', () => {
     fireEvent.change(inputs[1], { target: { value: 'password123' } })
     fireEvent.click(within(container).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => {
-      expect(replaceMock).toHaveBeenCalledWith('/trainer/home')
+      expect(replaceMock).toHaveBeenCalledWith('/lms/trainer/home')
     })
   })
 
@@ -378,7 +378,7 @@ describe('Login', () => {
     fireEvent.change(inputs[1], { target: { value: 'password123' } })
     fireEvent.click(within(container).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => {
-      expect(replaceMock).toHaveBeenCalledWith('/org-admin/home')
+      expect(replaceMock).toHaveBeenCalledWith('/lms/org-admin/home')
     })
   })
 })

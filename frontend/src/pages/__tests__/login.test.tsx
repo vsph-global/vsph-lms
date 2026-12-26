@@ -211,7 +211,7 @@ describe('Login', () => {
 
     await waitFor(() => {
       expect(vi.mocked(auth.setStoredToken)).toHaveBeenCalledWith('a')
-      expect(replaceMock).toHaveBeenCalledWith('/student/home')
+      expect(replaceMock).toHaveBeenCalledWith('/lms/student/home')
     })
   })
 
@@ -232,7 +232,7 @@ describe('Login', () => {
     expect(dialog).toHaveAccessibleDescription(/pick a workspace to enter/i)
     await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement))
     fireEvent.click(screen.getByRole('button', { name: /organization admin/i }))
-    expect(replaceMock).toHaveBeenCalledWith('/org-admin/home')
+    expect(replaceMock).toHaveBeenCalledWith('/lms/org-admin/home')
   })
 
 
@@ -274,6 +274,6 @@ describe('Login', () => {
       expect.objectContaining({ id: 2, name: longOrgName }),
       expect.objectContaining({ id: 1, name: 'First Org' }),
     ])
-    expect(replaceMock).toHaveBeenCalledWith('/org-admin/home')
+    expect(replaceMock).toHaveBeenCalledWith('/lms/org-admin/home')
   })
 })

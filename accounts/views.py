@@ -152,7 +152,7 @@ def _send_invite_link(user_email: str, organization=None, created_by=None):
 
     # Keep external email delivery outside the credential-row transaction.
     # Both types of credential links use the shared password-setting screen.
-    invite_link = f"{build_frontend_url('/reset-password')}?{urlencode({'token': signed_value})}"
+    invite_link = f"{build_frontend_url('/lms/reset-password')}?{urlencode({'token': signed_value})}"
     organization_name = getattr(organization, "name", "") or "LMS"
 
     text_message = (
@@ -215,7 +215,7 @@ def _send_password_reset_link(user_email: str, organization=None):
     token = build_password_reset_token(user)
 
     # Both credential link types use the shared password-setting screen.
-    reset_link = f"{build_frontend_url('/reset-password')}?{urlencode({'token': token})}"
+    reset_link = f"{build_frontend_url('/lms/reset-password')}?{urlencode({'token': token})}"
     organization_name = getattr(organization, "name", "") or "LMS"
 
     text_message = (
