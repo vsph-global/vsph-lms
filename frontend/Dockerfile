@@ -5,7 +5,7 @@
 # Node 22 LTS matches .nvmrc and CI; Vite 8 requires Node 20.19+ or 22.12+.
 
 # Dev server target used by docker-compose (hot reload).
-FROM node:22.22.2-alpine AS dev
+FROM node:26.15.1-alpine AS dev
 
 WORKDIR /app
 
@@ -24,7 +24,7 @@ EXPOSE 5173
 CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
 
 # Build static assets into /app/dist.
-FROM node:22.22.2-alpine AS build
+FROM node:26.15.1-alpine AS build
 
 WORKDIR /app
 
