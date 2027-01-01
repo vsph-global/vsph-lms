@@ -134,10 +134,22 @@ class CourseSerializer(serializers.ModelSerializer):
              self.fields['batches'].child_relation.queryset = Batch.objects.all()
 
     def get_student_count(self, obj):
-        # Count unique students across all batches assigned to this course
-        # Using distinct to ensure each student is counted only once even if enrolled in multiple batches
+        # Students normally inherit courses from their batch; retain legacy
+        # direct course enrollments and count each active learner only once.
         from organizations.models import BatchStudent
-        return BatchStudent.objects.filter(course=obj).values('student_id').distinct().count()
+
+        return BatchStudent.objects.filter(
+            Q(course=obj) | Q(batch__courses=obj),
+            is_active=True,
+            batch__organization_id=obj.organization_id,
+            batch__is_active=True,
+            batch__is_deleted=False,
+            student__organization_id=obj.organization_id,
+            student__is_active=True,
+            student__is_deleted=False,
+            student__user__is_active=True,
+            student__user__is_deleted=False,
+        ).values('student__user_id').distinct().count()
 
     def get_batches_detail(self, obj):
         from organizations.models import Batch
