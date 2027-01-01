@@ -13,7 +13,7 @@ from django.db import connection
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from lms_core.email_utils import EmailDeliveryError, render_resend_password_reset_email, send_html_email_via_ses, send_welcome_email
+from lms_core.email_utils import EmailDeliveryError, render_resend_password_reset_email, send_html_email_via_ses
 from lms_core.tests.test_prototype import run
 from organizations.models import Organization, OrganizationMember
 from rbac.models import Role
@@ -134,16 +134,19 @@ def test_broad_recipient_transport_accepts_valid_mailboxes_but_not_headers(resen
 
 
 @pytest.mark.parametrize("code", [301, 401, 403, 429, 500])
-def test_resend_errors_are_generic_no_fallback(resend, code):
+def test_resend_errors_are_generic_no_fallback(resend, code, caplog):
     resend.return_value.status_code = code
     resend.return_value.json.return_value = {"message": "sensitive provider response"}
     with pytest.raises(EmailDeliveryError) as exc:
         send_html_email_via_ses(**PAYLOAD)
     assert str(exc.value.detail) == EmailDeliveryError.default_detail
     assert resend.call_count == 1
+    assert f"provider rejected request (HTTP {code})" in caplog.text
+    for secret in (API_KEY, RECIPIENT, "sensitive provider response", PAYLOAD["text_body"]):
+        assert secret not in caplog.text
 
 
-def test_resend_malformed_and_timeout(resend):
+def test_resend_malformed_and_timeout(resend, caplog):
     resend.return_value.json.return_value = {"id": "not a provider UUID"}
     with pytest.raises(EmailDeliveryError):
         send_html_email_via_ses(**PAYLOAD)
@@ -151,6 +154,18 @@ def test_resend_malformed_and_timeout(resend):
     with pytest.raises(EmailDeliveryError) as exc:
         send_html_email_via_ses(**PAYLOAD)
     assert str(exc.value.detail) == EmailDeliveryError.default_detail
+    assert "provider returned malformed acknowledgement" in caplog.text
+    assert "transport request failed" in caplog.text
+    for secret in (API_KEY, RECIPIENT, "not a provider UUID", "sensitive transport detail", PAYLOAD["text_body"]):
+        assert secret not in caplog.text
+
+
+def test_resend_acceptance_log_never_exposes_message_contents(resend, caplog):
+    with caplog.at_level("INFO", logger="lms_core.email_utils"):
+        assert send_html_email_via_ses(**PAYLOAD)
+    assert "accepted request for delivery" in caplog.text
+    for secret in (API_KEY, RECIPIENT, PAYLOAD["text_body"], resend.return_value.json.return_value["id"]):
+        assert secret not in caplog.text
 
 
 @pytest.mark.django_db
@@ -214,6 +229,12 @@ def test_resend_invite_failure_rollback_and_retry(resend, monkeypatch, settings,
         assert not User.all_objects.filter(email=RECIPIENT).exists()
         assert resend.call_count == 0
         client.force_authenticate(admin)
+    else:
+        unapproved = "not-approved@lms.test"
+        denied = client.post(reverse("user-list"), {**data, "email": unapproved}, format="json")
+        assert denied.status_code == 503
+        assert not User.all_objects.filter(email=unapproved).exists()
+        assert resend.call_count == 0
     resend.return_value.status_code = 429
     failed = client.post(reverse("user-list"), data, format="json")
     assert failed.status_code == 503, failed.data
@@ -222,9 +243,42 @@ def test_resend_invite_failure_rollback_and_retry(resend, monkeypatch, settings,
     accepted = client.post(reverse("user-list"), data, format="json")
     assert accepted.status_code == 201
     user = User.objects.get(email=RECIPIENT)
-    assert user.is_active and user.must_change_password
+    assert not user.is_active and not user.has_usable_password()
+    assert user.status == User.STATUS_PENDING and not user.must_change_password
     assert OrganizationMember.objects.filter(user=user, organization=org).exists()
     from accounts.models import InviteToken
+    invitation = InviteToken.objects.get(user=user, is_revoked=False, is_used=False)
+    payload = resend.call_args.kwargs["json"]
+    assert payload["to"] == [RECIPIENT]
+    assert payload["from"] == "noreply@vsph.in"
+    assert "Temporary Password" not in payload["text"] + payload["html"]
+    assert 'src="https://app.vsph.in/lms/branding/vsph-logo-email.png"' in payload["html"]
+    text_url = next(word for word in payload["text"].split() if word.startswith("https://"))
+    parsed = urlsplit(text_url)
+    assert (parsed.scheme, parsed.netloc, parsed.path) == ("https", "app.vsph.in", "/lms/reset-password")
+    assert parse_qs(parsed.query)["token"] == [invitation.token]
+    assert invitation.organization == org and invitation.created_by == admin
+
+    # Reissuing the same account setup link invalidates its predecessor;
+    # the new one activates exactly the existing pending account.
+    replaced = client.post(reverse("reinvite", kwargs={"identifier": str(user.pk)}), format="json")
+    assert replaced.status_code == 200
+    invitation.refresh_from_db()
+    assert invitation.is_revoked and not invitation.is_used
+    new_invitation = InviteToken.objects.get(user=user, is_revoked=False, is_used=False)
+    assert new_invitation.token != invitation.token
+    anon = APIClient()
+    password = "Synthetic-LMS-setup-987!"
+    rejected = anon.post(reverse("reset_password"), {"token": invitation.token, "password": password}, format="json")
+    assert rejected.status_code == 400
+    setup = anon.post(reverse("reset_password"), {"token": new_invitation.token, "password": password}, format="json")
+    assert setup.status_code == 200
+    user.refresh_from_db()
+    new_invitation.refresh_from_db()
+    assert user.is_active and user.check_password(password) and not user.must_change_password
+    assert new_invitation.is_used and new_invitation.is_revoked
+    assert anon.post(reverse("login"), {"email": RECIPIENT, "password": password}, format="json").status_code == 200
+
     pending = User.objects.create_user(
         email="pending@example.test", is_active=False, status=User.STATUS_PENDING
     )
@@ -258,30 +312,31 @@ def test_crm_branded_reset_template_escapes_values_and_restricts_url():
             render_resend_password_reset_email(recipient_email=RECIPIENT, organization_name="LMS", reset_link=wrong)
 
 
-def test_welcome_uses_guarded_resend_and_canonical_lms_login(resend):
-    secret = "Only-Synthetic-Temporary-Secret"
-    send_welcome_email(RECIPIENT, secret, "Synthetic Org")
-    payload = resend.call_args.kwargs["json"]
-    assert payload["to"] == [RECIPIENT]
-    assert payload["from"] == "noreply@vsph.in"
-    assert "https://app.vsph.in/lms/login" in payload["text"]
-    assert 'href="https://app.vsph.in/lms/login"' in payload["html"]
-    assert 'src="https://app.vsph.in/lms/branding/vsph-logo-email.png"' in payload["html"]
-    assert secret in payload["text"]  # only the approved mail body carries this temporary password
-    with pytest.raises(EmailDeliveryError):
-        send_welcome_email("not-approved@lms.test", secret, "Synthetic Org")
-    assert resend.call_count == 1
+@pytest.mark.django_db
+@pytest.mark.parametrize("disabled,backend", [
+    (True, "django.core.mail.backends.locmem.EmailBackend"),
+    (False, "django.core.mail.backends.console.EmailBackend"),
+    (False, "django.core.mail.backends.dummy.EmailBackend"),
+])
+def test_setup_link_never_uses_disabled_console_or_dummy_delivery(settings, disabled, backend, capsys):
+    from accounts.models import InviteToken
 
-
-def test_welcome_never_prints_credentials_without_real_transport(settings, capsys):
-    synthetic = "Never-Print-This-Temporary-Password"
-    settings.LMS_EMAIL_DISABLED = True
-    with pytest.raises(EmailDeliveryError):
-        send_welcome_email(RECIPIENT, synthetic)
-    settings.LMS_EMAIL_DISABLED = False
+    settings.LMS_EMAIL_DISABLED = disabled
     settings.LMS_EMAIL_PROVIDER = ""
-    settings.EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
-    with pytest.raises(EmailDeliveryError):
-        send_welcome_email(RECIPIENT, synthetic)
+    settings.EMAIL_BACKEND = backend
+    admin = get_user_model().objects.create_superuser(email="operator@example.test", password="Local-fixture-123456")
+    org = Organization.objects.create(name="Synthetic Org", slug="synthetic-org")
+    role, _ = Role.objects.get_or_create(name="student")
+    client = APIClient()
+    client.force_authenticate(admin)
+    with patch("accounts.views.send_html_email_via_ses") as sender:
+        response = client.post(reverse("user-list"), {
+            "email": RECIPIENT, "first_name": "Demo", "last_name": "Learner",
+            "role_id": role.id, "organization_id": org.id,
+        }, format="json")
+    assert response.status_code == 503
+    assert not get_user_model().all_objects.filter(email=RECIPIENT).exists()
+    assert not InviteToken.objects.filter(user__email=RECIPIENT).exists()
+    sender.assert_not_called()
     capture = capsys.readouterr()
-    assert synthetic not in capture.out + capture.err
+    assert "token=" not in capture.out + capture.err

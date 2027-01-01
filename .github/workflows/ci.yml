@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
 
 jobs:
   backend-tests:
@@ -109,8 +109,23 @@ jobs:
         run: npm run lint
       - name: Tests
         run: npm test
-      - name: Type-check & build
+      - name: Type-check & build canonical LMS prefix
+        env:
+          VITE_API_BASE_URL: /lms/api
         run: npm run build
+
+      - name: Package tested production assets
+        if: ${{ github.event_name == 'push' && github.repository == 'vsph-global/vsph-lms' && github.ref == 'refs/heads/main' }}
+        working-directory: .
+        run: tar -czf "$RUNNER_TEMP/cloudflare-frontend.tar.gz" -C frontend dist
+      - name: Retain tested frontend for this run
+        if: ${{ github.event_name == 'push' && github.repository == 'vsph-global/vsph-lms' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cloudflare-frontend-${{ github.sha }}
+          path: ${{ runner.temp }}/cloudflare-frontend.tar.gz
+          retention-days: 1
+          if-no-files-found: error
 
   lms-edge:
     name: LMS edge gateway tests
@@ -128,6 +143,7 @@ jobs:
           cache-dependency-path: deployment/cloudflare/package-lock.json
       - run: npm ci
       - run: npm test
+      - run: npm run test:deploy
 
   license-headers:
     name: License headers (REUSE)
@@ -141,3 +157,53 @@ jobs:
       # Fails if any file is missing copyright and license information.
       # Source files carry an SPDX header; other files are covered by REUSE.toml.
       - run: reuse lint
+
+  deploy-cloudflare-frontend:
+    name: Deploy verified main frontend to existing Cloudflare Worker
+    if: ${{ github.event_name == 'push' && github.repository == 'vsph-global/vsph-lms' && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_FRONTEND_AUTO_DEPLOY == 'true' }}
+    needs: [backend-tests, backend-lint, frontend, lms-edge, license-headers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cloudflare-frontend-production
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: cloudflare-frontend-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: deployment/cloudflare/package-lock.json
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: cloudflare-frontend-${{ github.sha }}
+          path: ${{ runner.temp }}/verified-frontend
+      - name: Restore only this run's tested frontend
+        run: |
+          test ! -e frontend/dist
+          tar -xzf "$RUNNER_TEMP/verified-frontend/cloudflare-frontend.tar.gz" -C frontend
+          test -f frontend/dist/index.html
+      - name: Install locked deployment tooling, without production credentials
+        working-directory: deployment/cloudflare
+        run: npm ci
+      - name: Verify staging configuration without deploying
+        working-directory: deployment/cloudflare
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          npm run test:deploy
+          ./node_modules/.bin/wrangler versions upload --config wrangler.json --no-bundle --dry-run --outdir "$RUNNER_TEMP/worker-dry-run"
+      - name: Stage, verify, promote and smoke the existing Worker
+        working-directory: deployment/cloudflare
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKER_ID: ${{ vars.CLOUDFLARE_WORKER_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_API_TOKEN }}
+        run: npm run deploy:main

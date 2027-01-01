@@ -10,6 +10,7 @@ from django.db.models import Max, Q
 from rest_framework import serializers
 from drf_spectacular.utils import PolymorphicProxySerializer
 from accounts.models import User
+from lms_core.notification_emails import queue_course_assignment
 
 INVALID_URL_ERROR = 'Enter a valid URL.'
 DEFAULT_URL_SCHEME = 'https://'
@@ -143,23 +144,28 @@ class CourseSerializer(serializers.ModelSerializer):
         batches = Batch.objects.filter(courses=obj)
         return [{"id": b.id, "name": b.name} for b in batches]
 
+    @transaction.atomic
     def create(self, validated_data):
         batches = validated_data.pop('batches', [])
         course = super().create(validated_data)
         if batches:
             for batch in batches:
                 batch.courses.add(course)
+            queue_course_assignment(course, [batch.pk for batch in batches])
         return course
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        instance = Course.objects.select_for_update().get(pk=instance.pk)
+        previously_published = instance.status == 'Published'
+        previous_batches = set(instance.batches.values_list('pk', flat=True))
         batches = validated_data.pop('batches', None)
         course = super().update(instance, validated_data)
         if batches is not None:
-            # Clear this course from all batches and set new ones
-            instance.batches.clear()
-            if batches:
-                for batch in batches:
-                    batch.courses.add(course)
+            instance.batches.set(batches)
+        assigned = set(course.batches.values_list('pk', flat=True))
+        prior = previous_batches if previously_published else set()
+        queue_course_assignment(course, assigned - prior, prior)
         return course
 
 

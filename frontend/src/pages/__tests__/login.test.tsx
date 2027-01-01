@@ -190,7 +190,7 @@ describe('Login', () => {
     expect(pendingButton).toHaveAttribute('aria-busy', 'true')
     expect(pendingButton).toHaveFocus()
     fireEvent.click(pendingButton)
-    fireEvent.submit(screen.getByRole('form', { name: 'Welcome Back!' }))
+    fireEvent.submit(screen.getByRole('form', { name: 'Sign in to LMS' }))
     expect(loginApi).toHaveBeenCalledTimes(1)
 
     rejectLogin(new Error('bad creds'))

@@ -16,7 +16,7 @@ from organizations.models import Organization, OrganizationMember
 TEST_VAL = "testpass123"
 WRONG_VAL = "wrong"
 EXISTING_VAL = "existingpass"
-NEW_VAL = "newpass456"
+NEW_VAL = "Local-fixture-new-478!"
 ADMIN_VAL = "adminpass"
 
 

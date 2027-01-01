@@ -67,19 +67,27 @@ export default function BulkUploadStudentsModal({
   const [csvFile, setCsvFile] = useState<File | null>(null)
   const [pasteText, setPasteText] = useState('')
   const [parseResult, setParseResult] = useState<CsvParseResult | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [failedRows, setFailedRows] = useState<{ email: string; message: string }[]>([])
 
   const resetInputs = () => {
     setCsvFile(null)
     setPasteText('')
     setParseResult(null)
+    setFailedRows([])
   }
 
   const handleClose = () => {
+    if (uploading) return
+    const targetBatchId = batchId || fallbackBatchId || batches[0]?.id
+    const partialResult = failedRows.length > 0
     resetInputs()
-    onClose()
+    if (partialResult && targetBatchId) onUploaded(Number(targetBatchId))
+    else onClose()
   }
 
   const handleFileChange = async (file: File | null) => {
+    if (uploading || failedRows.length > 0) return
     setParseResult(null)
     setCsvFile(file)
     if (!file) return
@@ -91,6 +99,7 @@ export default function BulkUploadStudentsModal({
   }
 
   const handlePasteChange = (text: string) => {
+    if (uploading || failedRows.length > 0) return
     setPasteText(text)
     setParseResult(text.trim() ? parseAndValidateCsv(text) : null)
   }
@@ -99,29 +108,44 @@ export default function BulkUploadStudentsModal({
 
   const handleSubmit = async (e: SyntheticEvent) => {
     e.preventDefault()
-    if (!parseResult || !canUpload || !orgId) return
+    if (!parseResult || !canUpload || !orgId || uploading) return
     const targetBatchId = batchId || fallbackBatchId || batches[0]?.id
     if (!targetBatchId) {
       showToast('Please select a batch for bulk upload.', 'warning')
       return
     }
     const batchNum = Number(targetBatchId)
+    setUploading(true)
     try {
-      await addStudentApi(orgId, {
-        students: parseResult.valid.map((r) => ({
-          email: r.email,
-          first_name: r.firstName,
-          last_name: r.lastName,
-          student_id: r.studentId,
-          batch_ids: Number.isNaN(batchNum) ? undefined : [batchNum],
-        })),
-      })
-      showToast(`${parseResult.valid.length} student(s) uploaded.`, 'success')
-      resetInputs()
-      setBatchId('')
-      onUploaded(batchNum)
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Bulk upload failed.', 'error')
+      const failures: { email: string; message: string }[] = []
+      const remaining: CsvParseResult['valid'] = []
+      for (const row of parseResult.valid) {
+        try {
+          await addStudentApi(orgId, { students: [{
+            email: row.email,
+            first_name: row.firstName,
+            last_name: row.lastName,
+            student_id: row.studentId,
+            batch_ids: Number.isNaN(batchNum) ? undefined : [batchNum],
+          }] })
+        } catch (err) {
+          remaining.push(row)
+          failures.push({ email: row.email, message: err instanceof Error ? err.message : 'Request failed.' })
+        }
+      }
+      if (failures.length) {
+        const saved = parseResult.valid.length - remaining.length
+        setParseResult({ valid: remaining, errors: [] })
+        setFailedRows(failures)
+        showToast(`${saved} student(s) saved; ${remaining.length} failed. Retry the failed rows only.`, 'warning')
+      } else {
+        showToast(`${parseResult.valid.length} student(s) uploaded.`, 'success')
+        resetInputs()
+        setBatchId('')
+        onUploaded(batchNum)
+      }
+    } finally {
+      setUploading(false)
     }
   }
 
@@ -139,18 +163,18 @@ export default function BulkUploadStudentsModal({
       </a>
 
       <div className="flex gap-2 mb-4">
-        <button type="button" onClick={() => { setMode('upload'); resetInputs() }} className={modeButtonClass(mode === 'upload')}>
+        <button type="button" disabled={uploading || failedRows.length > 0} onClick={() => { setMode('upload'); resetInputs() }} className={modeButtonClass(mode === 'upload')}>
           <Upload className="h-4 w-4" />
           CSV Upload
         </button>
-        <button type="button" onClick={() => { setMode('paste'); resetInputs() }} className={modeButtonClass(mode === 'paste')}>
+        <button type="button" disabled={uploading || failedRows.length > 0} onClick={() => { setMode('paste'); resetInputs() }} className={modeButtonClass(mode === 'paste')}>
           <ClipboardPaste className="h-4 w-4" />
           CSV Paste
         </button>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
-        {mode === 'upload' ? (
+        {failedRows.length > 0 ? null : mode === 'upload' ? (
           <FileDropZone
             file={csvFile}
             onFileChange={handleFileChange}
@@ -165,6 +189,7 @@ export default function BulkUploadStudentsModal({
               id="bulk-paste-csv"
               value={pasteText}
               onChange={(e) => handlePasteChange(e.target.value)}
+              disabled={uploading}
               placeholder="email, first_name, last_name, phone_number, student_id&#10;john@example.com, John, Doe, 9876543210, ST001"
               rows={6}
               className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-teal/20 focus:border-brand-teal outline-none font-mono text-sm"
@@ -173,6 +198,14 @@ export default function BulkUploadStudentsModal({
         )}
 
         {parseResult && <CsvSummary result={parseResult} />}
+        {failedRows.length > 0 && (
+          <div role="status" className="rounded-xl border border-amber-200 p-3 text-sm text-amber-700">
+            <p className="font-semibold">Only these failed rows will be retried.</p>
+            <ul className="list-disc pl-5 max-h-40 overflow-y-auto">
+              {failedRows.map(({ email, message }) => <li key={email}>{email}: {message}</li>)}
+            </ul>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-4">
           <Dropdown
@@ -180,16 +213,17 @@ export default function BulkUploadStudentsModal({
             value={batchId}
             options={batches.map((b) => ({ value: b.id, label: b.name }))}
             onChange={setBatchId}
+            disabled={uploading || failedRows.length > 0}
             placeholder="Select batch"
           />
         </div>
 
         <div className="flex gap-3 pt-2">
-          <Button variant="secondary" fullWidth onClick={handleClose}>
-            Cancel
+          <Button variant="secondary" fullWidth onClick={handleClose} disabled={uploading}>
+            {failedRows.length > 0 ? 'Close' : 'Cancel'}
           </Button>
-          <Button type="submit" fullWidth disabled={!canUpload}>
-            Upload
+          <Button type="submit" fullWidth disabled={!canUpload} loading={uploading} loadingText="Uploading…">
+            {failedRows.length > 0 ? 'Retry failed rows' : 'Upload'}
           </Button>
         </div>
       </form>

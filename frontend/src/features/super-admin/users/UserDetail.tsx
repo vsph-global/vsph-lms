@@ -115,8 +115,8 @@ export default function UserDetail() {
     if (!user) return
     setReinviting(true)
     try {
-      const res = await reinviteUserApi(user.id)
-      showToast(res.detail || 'Invite sent.', 'success')
+      await reinviteUserApi(user.id)
+      showToast('Invitation email accepted for delivery.', 'success')
       setReloadKey((k) => k + 1)
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to re-invite user.', 'error')

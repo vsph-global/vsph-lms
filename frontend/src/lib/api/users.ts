@@ -11,7 +11,7 @@ export interface CreateUserPayload {
   phone_number: string
   profile_picture: File | null
   role_id: number
-  organization_id: number
+  organization_id?: number
 }
 
 export type CreateUserResponse = ApiUser
@@ -19,6 +19,12 @@ export type CreateUserResponse = ApiUser
 export interface BulkUploadUsersResponse {
   created_count: number
   users: ApiUser[]
+  invitation_delivery?: {
+    accepted_count: number
+    failed_count: number
+    skipped_count?: number
+    failed_users: { id: string; email: string }[]
+  }
 }
 
 export interface Role {
@@ -43,7 +49,7 @@ export async function createUserApi(
   fd.append('last_name', payload.last_name)
   fd.append('phone_number', payload.phone_number)
   fd.append('role_id', String(payload.role_id))
-  fd.append('organization_id', String(payload.organization_id))
+  if (payload.organization_id !== undefined) fd.append('organization_id', String(payload.organization_id))
   if (payload.profile_picture) {
     fd.append('profile_picture', payload.profile_picture, payload.profile_picture.name)
   }
@@ -147,7 +153,7 @@ export async function deleteUserApi(id: string): Promise<void> {
 }
 
 export async function reinviteUserApi(identifier: string): Promise<{ detail: string; reinvite_count: number; last_invited_at: string }> {
-  return apiPost(config.api.endpoints.users.reinvite(identifier), {})
+  return apiPost(config.api.endpoints.users.reinvite(encodeURIComponent(identifier)), {})
 }
 
 export async function updateUserProfileApi(

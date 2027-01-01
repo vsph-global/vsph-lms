@@ -25,7 +25,7 @@ factory = APIRequestFactory()
 # Centralized test passwords to avoid hard-coded credential warnings
 DEFAULT_VAL = "password123"
 ADMIN_VAL = "adminpass"
-NEW_VAL = "newpassword"
+NEW_VAL = "Local-fixture-new-478!"
 WRONG_VAL = "wrongpassword"
 
 @pytest.mark.django_db
@@ -40,7 +40,7 @@ def test_send_invite_link(mock_send_email):
         username="test_user",
         first_name="Test",
         last_name="User",
-        is_active=False,
+        is_active=False, status=User.STATUS_PENDING,
     )
 
     from accounts.views import _send_invite_link
@@ -294,6 +294,8 @@ def test_reinvite_updates_user_status():
         is_active=False,
         status=User.STATUS_PENDING,
     )
+    org = Organization.objects.create(name="Reinvite Tenant")
+    OrganizationMember.objects.create(organization=org, user=user, role=Role.objects.get(name="teacher"))
     token_old = TimestampSigner().sign(user.email)
     InviteToken.objects.create(
         user=user,

@@ -112,10 +112,9 @@ describe('Super Admin users directory', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /New User/i }))
     expect(await screen.findByRole('heading', { name: 'New User' })).toBeTruthy()
-    // The superadmin role is never offered in the create form.
     expect(
-      within(screen.getByLabelText(/^Role/)).queryByRole('option', { name: 'Super Admin' }),
-    ).toBeNull()
+      within(screen.getByLabelText(/^Role/)).getByRole('option', { name: 'Super Admin' }),
+    ).toBeTruthy()
     fireEvent.change(screen.getByLabelText(/^First Name/), { target: { value: 'New' } })
     fireEvent.change(screen.getByLabelText(/^Last Name/), { target: { value: 'Person' } })
     fireEvent.change(screen.getByLabelText(/^Email/), { target: { value: 'new@acme.edu' } })
@@ -136,6 +135,50 @@ describe('Super Admin users directory', () => {
     )
   })
 
+  it.each([
+    { role: 'org_admin', roleName: 'Organization Admin', roleId: 4 },
+    { role: 'student', roleName: 'Student', roleId: 3 },
+    { role: 'superadmin', roleName: 'Super Admin', roleId: 1 },
+  ])('creates $role with only its allowed scope and a retryable delivery error', async ({ role, roleName, roleId }) => {
+    mockGetUsersPaginatedApi.mockResolvedValue({ count: 0, results: [] })
+    mockGetOrganizationsApi.mockResolvedValue([org])
+    mockGetRolesApi.mockResolvedValue([
+      { id: 1, name: 'superadmin', description: 'Super Admin' },
+      { id: 2, name: 'teacher', description: 'Teacher' },
+      { id: 3, name: 'student', description: 'Student' },
+      { id: 4, name: 'org_admin', description: 'Organization Admin' },
+    ])
+    mockCreateUserApi
+      .mockRejectedValueOnce(new Error('Invitation email could not be sent. Please try again.'))
+      .mockResolvedValueOnce({ ...pendingUser, roles: [role] })
+    const { default: Users } = await import('../users/Users')
+    render(<MemoryRouter><Users /></MemoryRouter>)
+    await screen.findByText('No users found.')
+    fireEvent.click(screen.getByRole('button', { name: /New User/i }))
+    const select = screen.getByLabelText(/^Role/)
+    await waitFor(() => expect(within(select).getByRole('option', { name: roleName })).toBeTruthy())
+    fireEvent.change(screen.getByLabelText(/^Email/), { target: { value: 'target@acme.edu' } })
+    fireEvent.change(screen.getByLabelText(/^Organization/), { target: { value: '1' } })
+    fireEvent.change(select, { target: { value: String(roleId) } })
+    if (role === 'superadmin') {
+      expect(screen.queryByLabelText(/^Organization/)).toBeNull()
+      expect(screen.getByText(/platform-wide access/)).toBeTruthy()
+    }
+    const button = screen.getByRole('button', { name: 'Create User' })
+    fireEvent.click(button)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invitation email could not be sent.')
+    expect(mockShowToast).not.toHaveBeenCalledWith(expect.any(String), 'success')
+    const expected = {
+      email: 'target@acme.edu', first_name: '', last_name: '', phone_number: '', profile_picture: null,
+      role_id: roleId, ...(role === 'superadmin' ? {} : { organization_id: 1 }),
+    }
+    expect(mockCreateUserApi).toHaveBeenLastCalledWith(expected)
+    fireEvent.click(button)
+    await waitFor(() => expect(mockCreateUserApi).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('User created. Invitation email accepted for delivery.', 'success'))
+    expect(mockCreateUserApi).toHaveBeenLastCalledWith(expected)
+  })
+
   it('bulk uploads users from a CSV file', async () => {
     mockGetUsersPaginatedApi.mockResolvedValue({ count: 0, results: [] })
     mockGetOrganizationsApi.mockResolvedValue([org])
@@ -143,7 +186,11 @@ describe('Super Admin users directory', () => {
       { id: 2, name: 'teacher', description: 'Teacher' },
       { id: 3, name: 'student', description: 'Student' },
     ])
-    mockBulkUploadUsersApi.mockResolvedValue({ created_count: 2, users: [] })
+    mockBulkUploadUsersApi.mockResolvedValue({
+      created_count: 2,
+      users: [],
+      invitation_delivery: { accepted_count: 2, failed_count: 0, failed_users: [] },
+    })
 
     const { default: Users } = await import('../users/Users')
     render(
@@ -173,9 +220,41 @@ describe('Super Admin users directory', () => {
 
     await waitFor(() => expect(mockBulkUploadUsersApi).toHaveBeenCalledWith(file, 2, 1))
     await waitFor(() =>
-      expect(mockShowToast).toHaveBeenCalledWith('2 users uploaded and invited.', 'success'),
+      expect(mockShowToast).toHaveBeenCalledWith('2 users created. 2 invitation(s) accepted for delivery.', 'success'),
     )
   })
+  it('reports failed invitation recipients without allowing duplicate upload', async () => {
+    mockGetUsersPaginatedApi.mockResolvedValue({ count: 0, results: [] })
+    mockGetOrganizationsApi.mockResolvedValue([org])
+    mockGetRolesApi.mockResolvedValue([
+      { id: 2, name: 'teacher', description: 'Teacher' },
+      { id: 1, name: 'superadmin', description: 'Super Admin' },
+    ])
+    mockBulkUploadUsersApi.mockResolvedValue({
+      created_count: 2,
+      users: [],
+      invitation_delivery: { accepted_count: 1, failed_count: 1, failed_users: [{ id: 'u2', email: 'failed@acme.edu' }] },
+    })
+    const { default: Users } = await import('../users/Users')
+    render(<MemoryRouter><Users /></MemoryRouter>)
+    await screen.findByText('No users found.')
+    fireEvent.click(screen.getByRole('button', { name: /Bulk Upload/i }))
+    const select = screen.getByLabelText(/^Role/)
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'Teacher' })).toBeTruthy())
+    expect(within(select).queryByRole('option', { name: 'Super Admin' })).toBeNull()
+    fireEvent.change(select, { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText(/^Organization/), { target: { value: '1' } })
+    const file = new File(['email,first_name,last_name\nfailed@acme.edu,A,B'], 'users.csv', { type: 'text/csv' })
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
+    expect(await screen.findByText('failed@acme.edu')).toBeTruthy()
+    expect(screen.getByText(/1 invitation\(s\) accepted for delivery. 1 could not be sent./)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Upload' })).toBeNull()
+    expect(mockShowToast).not.toHaveBeenCalledWith(expect.any(String), 'success')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(mockGetUsersPaginatedApi).toHaveBeenCalledTimes(2))
+  })
+
 })
 
 describe('Super Admin user detail', () => {

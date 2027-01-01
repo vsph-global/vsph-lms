@@ -49,7 +49,7 @@ def assert_shared_brand(html, expected_cta):
 
 
 @pytest.mark.parametrize("title, cta", [
-    ("You Have Been Invited", "https://app.vsph.in/lms/reset-password?token=fixture&attempt=2"),
+    ("Set up your LMS account", "https://app.vsph.in/lms/reset-password?token=fixture&attempt=2"),
     ("Password Reset Request", "https://app.vsph.in/lms/reset-password?token=fixture"),
     ("Batch Assignment Confirmation", "https://app.vsph.in/lms/"),
     ("Account Deactivated", "mailto:support@example.invalid"),

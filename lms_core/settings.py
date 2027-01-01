@@ -175,6 +175,7 @@ CORS_ALLOWED_ORIGINS = list(
     )
 )
 
+CORS_EXPOSE_HEADERS = ["X-LMS-Invite-Accepted", "X-LMS-Invite-Failed", "X-LMS-Invite-Skipped"]
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_PRIVATE_NETWORK = True
 

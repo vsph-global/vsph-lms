@@ -72,7 +72,7 @@ export default function TrainerDetailsModal({
                   )
                 }
               />
-              {details.userStatus === 'expired' && <ReinviteButton onReinvite={onReinvite} reinviting={reinviting} />}
+              {(details.userUuid || details.email !== '—') && ['pending', 'reinvited', 'expired'].includes(details.userStatus) && <ReinviteButton onReinvite={onReinvite} reinviting={reinviting} />}
             </div>
 
             <Button variant="secondary" className="ml-auto" onClick={onClose}>

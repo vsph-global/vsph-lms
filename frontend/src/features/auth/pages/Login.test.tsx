@@ -42,15 +42,15 @@ beforeEach(() => {
 })
 
 describe('Login', () => {
-  it('renders the welcome message and accessible, empty credential fields', () => {
+  it('renders the sign-in heading and accessible, empty credential fields', () => {
     render(<MemoryRouter><Login /></MemoryRouter>)
     const productLabel = screen.getByText('VSPH LMS')
     expect(productLabel).toBeVisible()
     expect(productLabel.closest('[aria-hidden="true"]')).toBeNull()
-    expect(screen.getByRole('heading', { level: 1, name: 'Welcome Back!' })).toBeVisible()
+    expect(screen.getByRole('heading', { level: 1, name: 'Sign in to LMS' })).toBeVisible()
     expect(screen.getByText('Sign in to your learning workspace.')).toBeVisible()
     expect(screen.getByRole('main')).toBeInTheDocument()
-    expect(screen.getByRole('form', { name: 'Welcome Back!' })).toHaveAttribute('novalidate')
+    expect(screen.getByRole('form', { name: 'Sign in to LMS' })).toHaveAttribute('novalidate')
 
     const email = screen.getByLabelText(/^email$/i)
     expect(email).toHaveAttribute('type', 'email')

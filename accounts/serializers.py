@@ -6,6 +6,7 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
 from accounts.validators import validate_non_dummy_email
+from accounts.onboarding import canonical_email, get_or_create_pending_account
 
 User = get_user_model()
 
@@ -47,8 +48,8 @@ class UserSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.ListField(child=serializers.CharField()))
     def get_roles(self, obj):
-        roles = set()
-        
+        roles = {"superadmin"} if getattr(obj, "is_superuser", False) else set()
+
         if hasattr(obj, 'roles'):
             for user_role in obj.roles.select_related("role").all():
                 if user_role.role:
@@ -167,9 +168,10 @@ class UserInviteSerializer(serializers.ModelSerializer):
 
     def validate_email(self, value):
         from accounts.models import User
-        if User.objects.filter(email=value, is_deleted=False).exists():
+        normalized = canonical_email(value)
+        if User.objects.filter(email__iexact=normalized, is_deleted=False).exists():
             raise serializers.ValidationError("email already exists")
-        return value
+        return normalized
 
     def validate(self, attrs):
         request = self.context.get("request")
@@ -187,8 +189,13 @@ class UserInviteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"role_id": "Invalid role ID."})
 
         if user.is_superuser:
-            # Superadmin can add anyone.
-            pass
+            if not user.is_active or user.is_deleted or user.must_change_password:
+                raise serializers.ValidationError("A fully authenticated Super Admin is required.")
+            if role.name == "superadmin":
+                if org_id is not None:
+                    raise serializers.ValidationError({"organization_id": "Super Admin is a platform role and must not have an organization assignment."})
+            elif role.name not in ("org_admin", "teacher", "student"):
+                raise serializers.ValidationError({"role_id": "Invalid account role."})
         else:
             # For org admins, they must provide an organization_id and they must be an org_admin of that org.
             if not org_id:
@@ -199,7 +206,7 @@ class UserInviteSerializer(serializers.ModelSerializer):
                 user=user,
                 organization_id=org_id,
                 role__name="org_admin",
-                is_active=True
+                is_active=True, organization__is_active=True, organization__is_deleted=False,
             ).exists()
 
             if not is_org_admin:
@@ -216,12 +223,12 @@ class UserInviteSerializer(serializers.ModelSerializer):
         validated_data.pop("organization_id", None)
         role = validated_data.pop("_resolved_role")
 
-        user = User(**validated_data)
-        user.set_unusable_password()
-        # Ensure user is inactive until they accept the invite
-        user.is_active = False
-        user.status = User.STATUS_PENDING
-        user.save()
+        email = validated_data.pop("email")
+        if role.name == "superadmin":
+            validated_data.update(is_superuser=True, is_staff=True)
+        user, created = get_or_create_pending_account(email, validated_data)
+        if not created:
+            raise serializers.ValidationError({"email": "email already exists"})
         
         # Preserve the resolved role on the returned instance for compatibility.
         user._assigned_role = role
@@ -258,7 +265,16 @@ class UserUpdateSerializer(serializers.ModelSerializer):
             "status",
         ]
 
+    def _validate_activation(self):
+        if self.instance and not self.instance.is_active and (
+            not self.instance.has_usable_password()
+            or self.instance.status in (User.STATUS_PENDING, User.STATUS_REINVITED, User.STATUS_EXPIRED)
+        ):
+            raise serializers.ValidationError("This account must complete password setup before activation.")
+
     def validate_is_active(self, value):
+        if value:
+            self._validate_activation()
         if self.instance is not None and value == self.instance.is_active:
             return value
         request = self.context.get("request")
@@ -286,6 +302,8 @@ class UserUpdateSerializer(serializers.ModelSerializer):
 
         if not is_admin:
             raise serializers.ValidationError("Only administrators may update account status.")
+        if value == User.STATUS_ACTIVE:
+            self._validate_activation()
         return value
 
     def update(self, instance, validated_data):
@@ -310,7 +328,7 @@ class LoginSerializer(serializers.Serializer):
     """
 
     email = serializers.EmailField()
-    password = serializers.CharField(write_only=True)
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
 
 
 class ForgotPasswordSerializer(serializers.Serializer):
@@ -327,7 +345,7 @@ class AcceptInviteSerializer(serializers.Serializer):
     """
 
     token = serializers.CharField()
-    password = serializers.CharField(write_only=True)
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
 
 
 class ResetPasswordSerializer(serializers.Serializer):
@@ -336,7 +354,7 @@ class ResetPasswordSerializer(serializers.Serializer):
     """
 
     token = serializers.CharField()
-    password = serializers.CharField(write_only=True)
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
 
 
 class ChangePasswordSerializer(serializers.Serializer):
@@ -344,9 +362,9 @@ class ChangePasswordSerializer(serializers.Serializer):
     Accepts current_password, new_password, and confirm_password to change password for authenticated user.
     """
 
-    current_password = serializers.CharField(write_only=True, required=True)
-    new_password = serializers.CharField(write_only=True, required=True)
-    confirm_password = serializers.CharField(write_only=True, required=True)
+    current_password = serializers.CharField(write_only=True, required=True, trim_whitespace=False)
+    new_password = serializers.CharField(write_only=True, required=True, trim_whitespace=False)
+    confirm_password = serializers.CharField(write_only=True, required=True, trim_whitespace=False)
 
     def validate_current_password(self, value):
         user = self.context["request"].user

@@ -45,8 +45,14 @@ export default function BulkUploadTrainersModal({
     if (!orgId || !file) return
     setUploading(true)
     try {
-      await bulkUploadStaffApi(orgId, file, 'teacher', batchId ? Number(batchId) : undefined)
-      showToast('Trainers uploaded successfully.', 'success')
+      const delivery = await bulkUploadStaffApi(orgId, file, 'teacher', batchId ? Number(batchId) : undefined)
+      if (!delivery) {
+        showToast('Trainers uploaded. Invitation delivery could not be verified.', 'warning')
+      } else if (delivery.failed_count > 0) {
+        showToast(`Trainers uploaded. ${delivery.failed_count} invitation(s) could not be sent. Open pending accounts to retry.`, 'warning')
+      } else {
+        showToast(`Trainers uploaded. ${delivery.accepted_count} invitation(s) accepted for delivery.`, 'success')
+      }
       handleClose()
       onUploaded()
     } catch (err) {

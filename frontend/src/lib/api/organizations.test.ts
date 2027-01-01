@@ -8,6 +8,7 @@ vi.mock('./client', () => ({
   apiGet: vi.fn(),
   apiPost: vi.fn(),
   apiPostFormData: vi.fn(),
+  apiPostFormDataWithHeaders: vi.fn(),
   apiPatchFormData: vi.fn(),
   apiPut: vi.fn(),
   apiPatch: vi.fn(),
@@ -52,10 +53,12 @@ vi.mock('@/config', () => ({
           staff: {
             list: (orgId: string) => `/api/organizations/${orgId}/staff/`,
             detail: (orgId: string, staffId: string) => `/api/organizations/${orgId}/staff/${staffId}/`,
+            bulkUpload: (orgId: string) => `/api/organizations/${orgId}/staff/bulk-upload-file/`,
           },
           students: {
             list: (orgId: string, batchId: string) => `/api/organizations/${orgId}/batches/${batchId}/students/`,
             orgList: (orgId: string) => `/api/organizations/${orgId}/students/`,
+            bulkUploadFile: (orgId: string, batchId: string) => `/api/organizations/${orgId}/batches/${batchId}/students/bulk-upload-file/`,
             detail: (orgId: string, batchId: string, studentId: string) =>
               `/api/organizations/${orgId}/batches/${batchId}/students/${studentId}/`,
             orgDetail: (orgId: string, studentId: string) => `/api/organizations/${orgId}/students/${studentId}/`,
@@ -101,10 +104,12 @@ vi.mock('@/config', () => ({
           staff: {
             list: (orgId: string) => `/api/organizations/${orgId}/staff/`,
             detail: (orgId: string, staffId: string) => `/api/organizations/${orgId}/staff/${staffId}/`,
+            bulkUpload: (orgId: string) => `/api/organizations/${orgId}/staff/bulk-upload-file/`,
           },
           students: {
             list: (orgId: string, batchId: string) => `/api/organizations/${orgId}/batches/${batchId}/students/`,
             orgList: (orgId: string) => `/api/organizations/${orgId}/students/`,
+            bulkUploadFile: (orgId: string, batchId: string) => `/api/organizations/${orgId}/batches/${batchId}/students/bulk-upload-file/`,
             detail: (orgId: string, batchId: string, studentId: string) =>
               `/api/organizations/${orgId}/batches/${batchId}/students/${studentId}/`,
             orgDetail: (orgId: string, studentId: string) => `/api/organizations/${orgId}/students/${studentId}/`,
@@ -632,5 +637,30 @@ describe('Student APIs', () => {
     const payload = { email: 'a@b.com', first_name: 'A', last_name: 'B', phone_number: '123', student_id: 'S1', course_id: 1, batch_ids: [1], is_active: true }
     await replaceStudentApi('1', '2', '3', payload)
     expect(mockApiPut).toHaveBeenCalledWith('/api/organizations/1/batches/2/students/3/', payload)
+  })
+})
+
+describe('bulk invitation delivery metadata', () => {
+  it('preserves failed/accepted/skipped counts from staff response headers', async () => {
+    const { bulkUploadStaffApi } = await import('./organizations')
+    const { apiPostFormDataWithHeaders } = await import('./client')
+    vi.mocked(apiPostFormDataWithHeaders).mockResolvedValue({
+      data: [],
+      headers: new Headers({
+        'X-LMS-Invite-Accepted': '1', 'X-LMS-Invite-Failed': '2', 'X-LMS-Invite-Skipped': '3',
+      }),
+    })
+    const file = new File(['x'], 'input.csv')
+    expect(await bulkUploadStaffApi('41', file, 'teacher')).toEqual({
+      accepted_count: 1, failed_count: 2, skipped_count: 3,
+    })
+    expect(apiPostFormDataWithHeaders).toHaveBeenCalledWith('/api/organizations/41/staff/bulk-upload-file/', expect.any(FormData))
+  })
+  it('reports unknown rather than fabricated success for missing batch response metadata', async () => {
+    const { bulkUploadStudentsFileApi } = await import('./organizations')
+    const { apiPostFormDataWithHeaders } = await import('./client')
+    vi.mocked(apiPostFormDataWithHeaders).mockResolvedValue({ data: [], headers: new Headers() })
+    expect(await bulkUploadStudentsFileApi('41', '5', new File(['x'], 'input.csv'))).toBeNull()
+    expect(apiPostFormDataWithHeaders).toHaveBeenCalledWith('/api/organizations/41/batches/5/students/bulk-upload-file/', expect.any(FormData))
   })
 })

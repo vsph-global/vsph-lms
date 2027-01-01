@@ -57,8 +57,14 @@ export default function BulkUploadBatchStudentsModal({
     if (!file) return
     setUploading(true)
     try {
-      await bulkUploadStudentsFileApi(orgId, batchId, file)
-      showToast('Students assigned to batch successfully.', 'success')
+      const delivery = await bulkUploadStudentsFileApi(orgId, batchId, file)
+      if (!delivery) {
+        showToast('Students assigned to batch. Invitation delivery could not be verified.', 'warning')
+      } else if (delivery.failed_count > 0) {
+        showToast(`Students assigned to batch. ${delivery.failed_count} invitation(s) could not be sent. Open pending accounts to retry.`, 'warning')
+      } else {
+        showToast(`Students assigned to batch. ${delivery.accepted_count} invitation(s) accepted for delivery.`, 'success')
+      }
       setFile(null)
       onClose()
       onUploaded()

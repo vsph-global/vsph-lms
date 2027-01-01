@@ -100,7 +100,7 @@ def test_batchstudent_resends_invite_for_existing_inactive_user(mock_send_invite
     resp = view.create(request, org.id, batch.id)
 
     assert resp.status_code == 201
-    mock_send_invite.assert_called_once_with("inactive_student@x.com", organization=org)
+    mock_send_invite.assert_called_once_with("inactive_student@x.com", organization=org, created_by=admin)
 import pytest
 from rest_framework.test import APIClient
 from rest_framework import status
