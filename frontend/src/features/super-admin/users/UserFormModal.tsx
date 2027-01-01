@@ -5,18 +5,19 @@ import { useEffect, useState, type FormEvent } from 'react'
 import Modal from '@/components/ui/Modal'
 import Button from '@/components/ui/Button'
 import { getOrganizationsApi, type ApiOrganization } from '@/lib/api/organizations'
-import { createUserApi, getRolesApi, type Role } from '@/lib/api/users'
+import { createUserApi, getRolesApi, type ApiUser, type Role } from '@/lib/api/users'
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: 'Organization Admin',
   teacher: 'Teacher',
   student: 'Student',
+  superadmin: 'Super Admin',
 }
 
 interface UserFormModalProps {
   readonly open: boolean
   readonly onClose: () => void
-  readonly onSaved: () => void
+  readonly onSaved: (user: ApiUser) => void
 }
 
 const inputClass =
@@ -34,6 +35,8 @@ export default function UserFormModal({ open, onClose, onSaved }: UserFormModalP
   const [loadingOptions, setLoadingOptions] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const selectedRole = roles.find((role) => String(role.id) === roleId)
+  const isSuperAdmin = selectedRole?.name === 'superadmin'
 
   useEffect(() => {
     let active = true
@@ -61,23 +64,23 @@ export default function UserFormModal({ open, onClose, onSaved }: UserFormModalP
       setError('Email is required.')
       return
     }
-    if (!roleId || !organizationId) {
+    if (!selectedRole || (!isSuperAdmin && !organizationId)) {
       setError('Role and organization are required.')
       return
     }
     setSaving(true)
     setError('')
     try {
-      await createUserApi({
+      const user = await createUserApi({
         email: trimmedEmail,
         first_name: firstName.trim(),
         last_name: lastName.trim(),
         phone_number: phone.trim(),
         profile_picture: null,
         role_id: Number(roleId),
-        organization_id: Number(organizationId),
+        ...(!isSuperAdmin ? { organization_id: Number(organizationId) } : {}),
       })
-      onSaved()
+      onSaved(user)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create user.')
     } finally {
@@ -86,7 +89,7 @@ export default function UserFormModal({ open, onClose, onSaved }: UserFormModalP
   }
 
   return (
-    <Modal open={open} onClose={onClose} maxWidth="max-w-lg">
+    <Modal open={open} onClose={() => { if (!saving) onClose() }} maxWidth="max-w-lg">
       <h2 className="text-lg font-bold text-slate-800 mb-4">New User</h2>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
@@ -148,7 +151,12 @@ export default function UserFormModal({ open, onClose, onSaved }: UserFormModalP
             <select
               id="user-role"
               value={roleId}
-              onChange={(e) => setRoleId(e.target.value)}
+              onChange={(e) => {
+                setRoleId(e.target.value)
+                if (roles.find((role) => String(role.id) === e.target.value)?.name === 'superadmin') {
+                  setOrganizationId('')
+                }
+              }}
               className={inputClass}
               disabled={loadingOptions}
               required
@@ -161,7 +169,7 @@ export default function UserFormModal({ open, onClose, onSaved }: UserFormModalP
               ))}
             </select>
           </div>
-          <div>
+          {!isSuperAdmin && <div>
             <label htmlFor="user-org" className="block text-sm font-medium text-slate-700 mb-1">
               Organization <span className="text-red-500">*</span>
             </label>
@@ -180,12 +188,13 @@ export default function UserFormModal({ open, onClose, onSaved }: UserFormModalP
                 </option>
               ))}
             </select>
-          </div>
+          </div>}
         </div>
         <p className="text-xs text-slate-500">
-          An invitation email is sent so the user can set their password.
+          {isSuperAdmin ? 'This gives platform-wide access without an organization. ' : ''}
+          The user must accept their invitation and set their own password before signing in.
         </p>
-        {error && <p className="text-sm text-red-600">{error}</p>}
+        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
         <div className="flex justify-end gap-3 pt-2">
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>
             Cancel

@@ -18,7 +18,12 @@ from drf_spectacular.utils import extend_schema, extend_schema_view, OpenApiPara
 from drf_spectacular.types import OpenApiTypes
 
 from accounts.models import User
+from lms_core.notification_emails import queue_batch_enrollment
 from accounts.views import _send_invite_link
+from accounts.onboarding import (
+    account_candidates, canonical_email, deliver_invitation_batch,
+    get_or_create_pending_account, invitation_headers,
+)
 from rbac.models import Role
 from curriculum.models import Course, TaskSubmission, StudentNodeProgress, Node, Task
 from curriculum.serializers import TaskSubmissionSerializer
@@ -45,6 +50,16 @@ NEEDS_MANUAL_REVIEW = 'Needs Manual Review'
 XLSX_EXTENSION = '.xlsx'
 XLS_EXTENSION = '.xls'
 CSV_EXTENSION = '.csv'
+
+
+def _invite_now_or_collect(user, organization, actor, should_invite, plan=None):
+    if not should_invite:
+        return
+    if plan is None:
+        _send_invite_link(user.email, organization=organization, created_by=actor)
+        user.refresh_from_db()
+    else:
+        plan.append((user, organization, actor))
 
 def _dedupe_batch_student_record(queryset, **filters):
     batch_student_qs = queryset.filter(**filters).order_by('-enrolled_at', '-pk')
@@ -247,7 +262,7 @@ class OrganizationMemberViewSet(viewsets.ModelViewSet):
 
         search_query = self.request.query_params.get('search', '').strip()
         qs = OrganizationMember.objects.filter(
-            Q(user__is_active=True) | Q(user__status__in=['pending', 'reinvited']),
+            Q(user__is_active=True) | Q(user__status__in=[User.STATUS_PENDING, User.STATUS_REINVITED, User.STATUS_EXPIRED]),
             organization_id=org_id,
             organization__is_active=True,
             user__is_deleted=False
@@ -289,7 +304,7 @@ class StaffViewSet(viewsets.ModelViewSet):
             return OrganizationMember.objects.none()
         
         queryset = OrganizationMember.objects.filter(
-            Q(user__is_active=True) | Q(user__status__in=['pending', 'reinvited']),
+            Q(user__is_active=True) | Q(user__status__in=[User.STATUS_PENDING, User.STATUS_REINVITED, User.STATUS_EXPIRED]),
             organization_id=org_id,
             roles__name__in=['org_admin', 'teacher'],
             user__is_deleted=False
@@ -356,6 +371,7 @@ class StaffViewSet(viewsets.ModelViewSet):
             return error_response
 
         created_staff_members = []
+        invite_plan = []
         for _, row in df.iterrows():
             staff_raw_info = row.to_dict()
             staff_info = {k: (v if pd.notna(v) else '') for k, v in staff_raw_info.items()}
@@ -368,18 +384,19 @@ class StaffViewSet(viewsets.ModelViewSet):
                 org, 
                 default_role_name,
                 batch_override=selected_batch,
-                default_status=default_status,
+                default_status=default_status, invite_plan=invite_plan,
             )
             created_staff_members.append(member)
 
         result_serializer = StaffSerializer(created_staff_members, many=True)
-        return Response(result_serializer.data, status=status.HTTP_201_CREATED)
+        delivery = deliver_invitation_batch(invite_plan, sender=_send_invite_link)
+        return invitation_headers(Response(result_serializer.data, status=status.HTTP_201_CREATED), delivery)
 
-    def _process_single_staff(self, staff_info, org, default_role_name, batch_override=None, default_status=None):
+    def _process_single_staff(self, staff_info, org, default_role_name, batch_override=None, default_status=None, invite_plan=None):
         if default_status is None:
             default_status = User.STATUS_PENDING
             
-        email = staff_info['email']
+        email = canonical_email(str(staff_info['email']))
         first_name = staff_info.get('first_name', 'Staff')
         last_name = staff_info.get('last_name', 'Member')
         
@@ -397,10 +414,12 @@ class StaffViewSet(viewsets.ModelViewSet):
         # Use overrides if provided, else resolve from row
         batch = batch_override or self._resolve_staff_batch(staff_info, org)
 
-        user = self._get_or_update_staff_user(email, first_name, last_name, phone_number, organization=org, status=status_value)
-        
+        user, should_invite = self._get_or_update_staff_user(email, first_name, last_name, phone_number, organization=org, status=status_value)
+
         role = Role.objects.get(name=role_name)
-        return self._get_or_update_staff_member(org, user, role, batch)
+        member = self._get_or_update_staff_member(org, user, role, batch)
+        _invite_now_or_collect(user, org, self.request.user, should_invite, invite_plan)
+        return member
 
     def _resolve_staff_batch(self, staff_info, org):
         batch_id = staff_info.get('batch_id')
@@ -420,19 +439,15 @@ class StaffViewSet(viewsets.ModelViewSet):
             "status": status,
         }
 
-        user, created = User.objects.get_or_create(
-            email=email,
-            defaults=defaults,
-        )
-        if created or can_reinvite(user, organization):
-            _send_invite_link(user.email, organization=organization)
-        elif can_edit_shared_account(user, organization, actor=self.request.user):
+        user, created = get_or_create_pending_account(email, defaults)
+        should_invite = created or can_reinvite(user, organization)
+        if not should_invite and can_edit_shared_account(user, organization, actor=self.request.user):
             user.first_name = first_name
             user.last_name = last_name
             if phone_number:
                 user.phone_number = phone_number
             user.save()
-        return user
+        return user, should_invite
 
     def _get_or_update_staff_member(self, org, user, role, batch):
         member, _ = OrganizationMember.objects.get_or_create(
@@ -560,7 +575,7 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
         
         batch_id = self.kwargs.get("batch_pk")
         queryset = BatchStudent.objects.filter(
-            Q(student__user__is_active=True) | Q(student__user__status__in=['pending', 'reinvited']),
+            Q(student__user__is_active=True) | Q(student__user__status__in=[User.STATUS_PENDING, User.STATUS_REINVITED, User.STATUS_EXPIRED]),
             student__is_active=True,
             batch_id=batch_id,
             batch__organization_id=org_id,
@@ -595,12 +610,16 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
         students_data = serializer.validated_data.get('students', [])
         
         created_students = []
+        invite_plan = [] if len(students_data) > 1 else None
         for student_info in students_data:
-            res = self._process_single_student(student_info, org, default_batch)
+            res = self._process_single_student(student_info, org, default_batch, invite_plan=invite_plan)
             created_students.append(res)
-            
+
+        if invite_plan is not None:
+            delivery = deliver_invitation_batch(invite_plan, sender=_send_invite_link)
         result_serializer = BatchStudentSerializer(created_students, many=True)
-        return Response(result_serializer.data, status=status.HTTP_201_CREATED)
+        response = Response(result_serializer.data, status=status.HTTP_201_CREATED)
+        return invitation_headers(response, delivery) if invite_plan is not None else response
 
     @extend_schema(
         summary="Download student bulk upload Excel template for batch assignment",
@@ -645,7 +664,7 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
             student_raw_info = row.to_dict()
             student_info = {k: (v if pd.notna(v) else '') for k, v in student_raw_info.items()}
 
-            email = str(student_info.get('email', '')).strip()
+            email = canonical_email(str(student_info.get('email', '')))
             if not email:
                 row_errors.append({
                     "row": row_num,
@@ -662,10 +681,13 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
             errors = []
 
             # Check if user exists in system
-            user = User.objects.filter(email=email, is_deleted=False).first()
-            if not user:
+            matches = account_candidates(email)
+            if not matches:
                 errors.append(f"User with email '{email}' does not exist.")
+            elif len(matches) != 1:
+                errors.append(f"User with email '{email}' is ambiguous.")
             else:
+                user = matches[0]
                 # Check if user is already a member of the organization
                 member = OrganizationMember.objects.filter(organization=org, user=user).first()
                 if not member:
@@ -679,20 +701,24 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
                 })
         return row_errors
 
-    def _execute_enrollments(self, request, df, org, default_batch):
+    def _execute_enrollments(self, request, df, org, default_batch, invite_plan=None):
         created_batch_students = []
         processed_emails = set()
 
         for _, row in df.iterrows():
             student_raw_info = row.to_dict()
             student_info = {k: (v if pd.notna(v) else '') for k, v in student_raw_info.items()}
-            email = str(student_info.get('email', '')).strip()
+            email = canonical_email(str(student_info.get('email', '')))
 
             if not email or email in processed_emails:
                 continue
             processed_emails.add(email)
 
-            user = User.objects.get(email=email, is_deleted=False)
+            matches = account_candidates(email)
+            if len(matches) != 1:
+                from rest_framework.exceptions import ValidationError
+                raise ValidationError({"email": "Account is missing or ambiguous."})
+            user = matches[0]
             target_batch = self._resolve_batch(student_info.get('batch_id'), org, default_batch)
 
             # Ignore / skip if student is already enrolled in this batch
@@ -704,7 +730,7 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
                 student_info, 
                 org, 
                 default_batch, 
-                course_override=None
+                course_override=None, invite_plan=invite_plan,
             )
             created_batch_students.append(batch_student)
         return created_batch_students
@@ -747,13 +773,16 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
             })
 
         # Pass 2: Save the database changes (no validation errors in any rows)
-        created_batch_students = self._execute_enrollments(request, df, org, default_batch)
+        invite_plan = []
+        created_batch_students = self._execute_enrollments(request, df, org, default_batch, invite_plan)
+        delivery = deliver_invitation_batch(invite_plan, sender=_send_invite_link)
         result_serializer = BatchStudentSerializer(created_batch_students, many=True)
-        return Response(result_serializer.data, status=status.HTTP_201_CREATED)
+        return invitation_headers(Response(result_serializer.data, status=status.HTTP_201_CREATED), delivery)
 
     # 3. Updated helper to accept course_override
-    def _process_single_student(self, student_info, org, default_batch, course_override=None, default_status=None):
-        email = student_info['email']
+    @transaction.atomic
+    def _process_single_student(self, student_info, org, default_batch, course_override=None, default_status=None, invite_plan=None):
+        email = canonical_email(student_info['email'])
         _check_staff_enrolment(org, email, self.request.user)
         first_name = student_info.get('first_name', 'Student')
         last_name = student_info.get('last_name', '')
@@ -773,29 +802,17 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
              return None
         
         # Check if user is already enrolled in this batch
-        if BatchStudent.objects.filter(batch=target_batch, student__user__email=email, is_deleted=False).exists():
+        if BatchStudent.objects.filter(batch=target_batch, student__user__email__iexact=email, is_deleted=False).exists():
             from rest_framework.exceptions import ValidationError
             raise ValidationError(f"Email '{email}' is already enrolled in this batch.")
         
         # 1. Fetch or create User and Organization Member
         from rbac.models import Role
         student_role, _ = Role.objects.get_or_create(name='student')
-        user, created = User.objects.get_or_create(
-            email=email,
-            defaults={
-                "first_name": first_name,
-                "last_name": last_name,
-                "phone_number": phone_number,
-                "is_active": False,
-                "status": User.STATUS_PENDING,
-            }
-        )
-        if created or can_reinvite(user, org):
-            try:
-                _send_invite_link(user.email, organization=org)
-                user.refresh_from_db()
-            except Exception:
-                pass
+        user, created = get_or_create_pending_account(email, {
+            "first_name": first_name, "last_name": last_name, "phone_number": phone_number,
+        })
+        should_invite = created or can_reinvite(user, org)
         member, member_created = OrganizationMember.objects.get_or_create(
             organization=org,
             user=user,
@@ -813,7 +830,7 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
         
         # 3. Handle Batch Enrollment
         self._cleanup_batch_student_duplicates(target_batch, member)
-        batch_student, _ = BatchStudent.objects.update_or_create(
+        batch_student, enrollment_created = BatchStudent.objects.update_or_create(
             batch=target_batch,
             student=member,
             defaults={
@@ -822,34 +839,9 @@ class BatchStudentViewSet(viewsets.ModelViewSet):
             }
         )
 
-        # 4. Send Batch Enrollment confirmation email
-        try:
-            from lms_core.email_utils import render_branded_email, send_html_email_via_ses, build_frontend_url
-            subject = f"Assigned to batch: {target_batch.name}"
-            intro = f"You have been successfully assigned to the batch '{target_batch.name}' in the organization '{org.name}'."
-            
-            html_message = render_branded_email(
-                title="Batch Assignment Confirmation",
-                intro=intro,
-                cta_label="Open LMS",
-                cta_url=build_frontend_url("/lms/"),
-                recipient_email=user.email,
-                recipient_name=user.get_full_name() or user.email,
-                organization=org,
-                footer_note="If you have any questions, please contact your training coordinator."
-            )
-            
-            send_html_email_via_ses(
-                subject=subject,
-                text_body=intro,
-                html_body=html_message,
-                recipient_list=[user.email],
-                organization=org
-            )
-        except Exception:
-            # Prevent email errors from blocking database commits
-            pass
-
+        if enrollment_created:
+            queue_batch_enrollment(batch_student)
+        _invite_now_or_collect(user, org, self.request.user, should_invite, invite_plan)
         return batch_student
 
     def _cleanup_batch_student_duplicates(self, batch, member):
@@ -978,7 +970,7 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         
-        email = serializer.validated_data['email']
+        email = canonical_email(serializer.validated_data['email'])
         first_name = serializer.validated_data['first_name']
         last_name = serializer.validated_data.get('last_name', '')
         phone_number = serializer.validated_data.get('phone_number', '')
@@ -989,21 +981,11 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
         student_role = Role.objects.get(name='student')
         
         # 1. Handle User
-        user, created = User.objects.get_or_create(
-            email=email,
-            defaults={
-                "first_name": first_name,
-                "last_name": last_name,
-                "phone_number": phone_number,
-                "is_active": False,
-                "status": User.STATUS_PENDING,
-            }
-        )
-        
-        if created or can_reinvite(user, org):
-            _send_invite_link(user.email, organization=org)
-            user.refresh_from_db()
-        elif can_edit_shared_account(user, org, actor=self.request.user):
+        user, created = get_or_create_pending_account(email, {
+            "first_name": first_name, "last_name": last_name, "phone_number": phone_number,
+        })
+        should_invite = created or can_reinvite(user, org)
+        if not should_invite and can_edit_shared_account(user, org, actor=self.request.user):
             # Update user profile details
             user.first_name = first_name
             if last_name:
@@ -1032,7 +1014,7 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
                 # Deduplicate existing batch student records to ensure constraint is safe
                 _dedupe_batch_student_record(BatchStudent.objects, batch=batch, student=member)
                 
-                BatchStudent.objects.update_or_create(
+                enrollment, enrollment_created = BatchStudent.objects.update_or_create(
                     batch=batch,
                     student=member,
                     defaults={
@@ -1040,6 +1022,9 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
                         "course": None, # Inherited from Batch
                     }
                 )
+                if enrollment_created:
+                    queue_batch_enrollment(enrollment)
+        _invite_now_or_collect(user, org, request.user, should_invite)
         # Return list representation
         response_serializer = OrganizationStudentListSerializer(member, context=self.get_serializer_context())
         return Response(response_serializer.data, status=status.HTTP_201_CREATED)
@@ -1054,7 +1039,7 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
         org_filter = {} if self.request.user.is_superuser else {'organization__is_active': True}
         if hasattr(OrganizationMember, 'batches'):
             qs = OrganizationMember.objects.filter(
-                Q(user__is_active=True) | Q(user__status__in=['pending', 'reinvited']),
+                Q(user__is_active=True) | Q(user__status__in=[User.STATUS_PENDING, User.STATUS_REINVITED, User.STATUS_EXPIRED]),
                 organization_id=org_id,
                 role__name='student',
                 user__is_deleted=False,
@@ -1067,7 +1052,7 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
             )
         else:
             qs = OrganizationMember.objects.filter(
-                Q(user__is_active=True) | Q(user__status__in=['pending', 'reinvited']),
+                Q(user__is_active=True) | Q(user__status__in=[User.STATUS_PENDING, User.STATUS_REINVITED, User.STATUS_EXPIRED]),
                 organization_id=org_id,
                 role__name='student',
                 user__is_deleted=False,
@@ -1136,7 +1121,7 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
             if is_active is False:
                 user.is_active = False
                 user.save()
-            elif user.status not in (User.STATUS_PENDING, User.STATUS_REINVITED, User.STATUS_EXPIRED):
+            elif user.has_usable_password() and user.status not in (User.STATUS_PENDING, User.STATUS_REINVITED, User.STATUS_EXPIRED):
                 user.is_active = True
                 user.save()
 
@@ -1197,10 +1182,11 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
             
         self._validate_student_rows(df)
 
-        created_members = self._execute_student_creations(request, df, org)
-        
+        invite_plan = []
+        created_members = self._execute_student_creations(request, df, org, invite_plan)
+        delivery = deliver_invitation_batch(invite_plan, sender=_send_invite_link)
         result_serializer = OrganizationStudentListSerializer(created_members, many=True, context=self.get_serializer_context())
-        return Response(result_serializer.data, status=status.HTTP_201_CREATED)
+        return invitation_headers(Response(result_serializer.data, status=status.HTTP_201_CREATED), delivery)
 
     def _validate_student_rows(self, df):
         row_errors = []
@@ -1208,7 +1194,7 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
             row_num = idx + 2
             student_raw_info = row.to_dict()
             student_info = {k: (v if pd.notna(v) else '') for k, v in student_raw_info.items()}
-            email = str(student_info.get('email', '')).strip()
+            email = canonical_email(str(student_info.get('email', '')))
             
             if not email:
                 row_errors.append({
@@ -1224,7 +1210,7 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
                 "row_errors": row_errors
             })
 
-    def _execute_student_creations(self, request, df, org):
+    def _execute_student_creations(self, request, df, org, invite_plan=None):
         from rbac.models import Role
         student_role = Role.objects.get(name='student')
         
@@ -1233,7 +1219,7 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
         for _, row in df.iterrows():
             student_raw_info = row.to_dict()
             student_info = {k: (v if pd.notna(v) else '') for k, v in student_raw_info.items()}
-            email = str(student_info.get('email', '')).strip()
+            email = canonical_email(str(student_info.get('email', '')))
 
             if not email or email in processed_emails:
                 continue
@@ -1244,32 +1230,25 @@ class OrganizationStudentViewSet(viewsets.ModelViewSet):
             phone_number = _clean_phone(student_info.get('phone_number', ''))
             
             _check_staff_enrolment(org, email, request.user)
-            user = self._get_or_create_student_user(email, first_name, last_name, phone_number, org)
+            user, should_invite = self._get_or_create_student_user(email, first_name, last_name, phone_number, org)
             member = self._get_or_create_student_member(org, user, student_role)
+            _invite_now_or_collect(user, org, request.user, should_invite, invite_plan)
             created_members.append(member)
         return created_members
 
     def _get_or_create_student_user(self, email, first_name, last_name, phone_number, org):
-        user, created = User.objects.get_or_create(
-            email=email,
-            defaults={
-                "first_name": first_name,
-                "last_name": last_name,
-                "phone_number": phone_number,
-                "is_active": False,
-                "status": User.STATUS_PENDING,
-            }
-        )
-        if created or can_reinvite(user, org):
-            _send_invite_link(user.email, organization=org)
-        elif can_edit_shared_account(user, org, actor=self.request.user):
+        user, created = get_or_create_pending_account(email, {
+            "first_name": first_name, "last_name": last_name, "phone_number": phone_number,
+        })
+        should_invite = created or can_reinvite(user, org)
+        if not should_invite and can_edit_shared_account(user, org, actor=self.request.user):
             user.first_name = first_name
             if last_name:
                 user.last_name = last_name
             if phone_number:
                 user.phone_number = phone_number
             user.save()
-        return user
+        return user, should_invite
 
     def _get_or_create_student_member(self, org, user, student_role):
         member, member_created = OrganizationMember.objects.get_or_create(

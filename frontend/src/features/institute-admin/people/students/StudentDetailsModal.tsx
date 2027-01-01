@@ -3,6 +3,7 @@
 
 import Modal from '@/components/ui/Modal'
 import Button from '@/components/ui/Button'
+import UserStatusBadge from '@/components/ui/UserStatusBadge'
 import UserDetailsGrid from '../components/UserDetailsGrid'
 import ReinviteButton from '../components/ReinviteButton'
 
@@ -15,7 +16,7 @@ export type StudentDetails = {
   course: string
   enrolledAt: string
   userStatus: string
-  studentUuid: string
+  reinviteIdentifier: string
 }
 
 export default function StudentDetailsModal({
@@ -48,6 +49,7 @@ export default function StudentDetailsModal({
               { label: 'Student ID', value: details.studentId },
               { label: 'Email', value: details.email, full: true },
               { label: 'Phone', value: details.phone },
+              { label: 'Status', value: <UserStatusBadge status={details.userStatus} /> },
               { label: 'Batch', value: details.batch },
               { label: 'Course', value: details.course },
               { label: 'Enrolled', value: details.enrolledAt },
@@ -56,7 +58,7 @@ export default function StudentDetailsModal({
 
           <div className="flex items-center justify-between pt-2 gap-3 flex-wrap">
             <div className="flex items-center gap-2">
-              {details.userStatus === 'expired' && <ReinviteButton onReinvite={onReinvite} reinviting={reinviting} />}
+              {details.reinviteIdentifier && ['pending', 'reinvited', 'expired'].includes(details.userStatus) && <ReinviteButton onReinvite={onReinvite} reinviting={reinviting} />}
             </div>
             <Button variant="secondary" onClick={onClose}>
               Close

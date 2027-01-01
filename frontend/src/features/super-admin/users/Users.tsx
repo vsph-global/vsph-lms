@@ -124,8 +124,10 @@ export default function Users() {
     }
   }
 
-  const handleSaved = () => {
-    showToast('User created and invited.', 'success')
+  const handleSaved = (user: ApiUser) => {
+    showToast(!user.is_active && ['pending', 'reinvited'].includes(user.status ?? '')
+      ? 'User created. Invitation email accepted for delivery.'
+      : 'User created.', 'success')
     setFormOpen(false)
     setReloadKey((k) => k + 1)
   }

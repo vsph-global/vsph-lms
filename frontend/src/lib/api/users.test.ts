@@ -20,6 +20,7 @@ vi.mock('@/config', () => ({
         users: {
           list: '/api/users/',
           detail: (id: string) => `/api/users/${id}/`,
+          reinvite: (id: string) => `/api/users/${id}/reinvite/`,
         },
         roles: {
           list: '/api/roles/',
@@ -32,6 +33,7 @@ vi.mock('@/config', () => ({
 import * as client from './client'
 import {
   createUserApi,
+  reinviteUserApi,
   getRolesApi,
   getUsersApi,
   getUserByIdApi,
@@ -79,6 +81,22 @@ describe('createUserApi', () => {
     expect(fd.get('role_id')).toBe('4')
     expect(fd.get('organization_id')).toBe('1')
     expect(result).toEqual(mockUser)
+  })
+
+  it('omits organization and password fields for a platform superadmin invite', async () => {
+    mockApiPostFormData.mockResolvedValue(mockUser)
+    await createUserApi({
+      email: 'owner@test.com',
+      first_name: 'Platform',
+      last_name: 'Admin',
+      phone_number: '',
+      profile_picture: null,
+      role_id: 1,
+    })
+    const fd = mockApiPostFormData.mock.calls[0][1]
+    expect(fd.get('role_id')).toBe('1')
+    expect(fd.has('organization_id')).toBe(false)
+    expect(fd.has('password')).toBe(false)
   })
 
   it('creates form data with profile picture', async () => {
@@ -152,5 +170,13 @@ describe('deleteUserApi', () => {
     mockApiDelete.mockResolvedValue(undefined)
     await deleteUserApi('1')
     expect(mockApiDelete).toHaveBeenCalledWith('/api/users/1/')
+  })
+})
+
+describe('reinviteUserApi', () => {
+  it('escapes the exact recipient email as a URL segment', async () => {
+    vi.mocked(client.apiPost).mockResolvedValue({})
+    await reinviteUserApi('learner+test@test.com')
+    expect(client.apiPost).toHaveBeenCalledWith('/api/users/learner%2Btest%40test.com/reinvite/', {})
   })
 })

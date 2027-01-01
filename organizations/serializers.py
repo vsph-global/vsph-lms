@@ -3,15 +3,20 @@
 
 import re
 
+from django.db import transaction
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils.text import slugify
 from rest_framework import serializers
 from .models import Organization, OrganizationMember, Batch, BatchStudent, AuditLog
 from accounts.models import User
 from accounts.views import _send_invite_link
+from accounts.onboarding import canonical_email, get_or_create_pending_account
 from .accounts import can_edit_shared_account, can_reinvite
 from accounts.validators import validate_non_dummy_email
 from rbac.models import Role
 from curriculum.models import Course
+from lms_core.notification_emails import queue_batch_change, queue_batch_enrollment
 
 USER_STATUS_HELP_TEXT = "User account status (pending, reinvited, active, inactive, expired, deleted)"
 
@@ -98,38 +103,41 @@ class OrganizationSerializer(serializers.ModelSerializer):
             )
         return attrs
 
+    @transaction.atomic
     def create(self, validated_data):
         org_admin_email = validated_data.pop("org_admin_email", None)
         org_admin_password = validated_data.pop("org_admin_password", "")
         org = super().create(validated_data)
 
         if org_admin_email:
-            # Check if user exists globally
-            user, created = User.objects.get_or_create(
-                email=org_admin_email,
-                defaults={
-                    "first_name": "Admin",
-                    "last_name": "User",
-                    "is_active": False,
-                    "status": User.STATUS_PENDING,
-                },
-            )
+            user, created = get_or_create_pending_account(org_admin_email, {
+                "first_name": "Admin", "last_name": "User",
+            })
+            if org_admin_password:
+                if not created:
+                    raise serializers.ValidationError({
+                        "org_admin_password": "An existing account keeps its own password. Use its email without a password.",
+                    })
+                try:
+                    validate_password(org_admin_password, user)
+                except DjangoValidationError as exc:
+                    raise serializers.ValidationError({"org_admin_password": exc.messages}) from None
+                user.set_password(org_admin_password)
+                user.is_active = True
+                user.status = User.STATUS_ACTIVE
+                user.must_change_password = True
+                user.save(update_fields=["password", "is_active", "status", "must_change_password"])
 
-            if created or not user.is_active:
-                if org_admin_password:
-                    user.set_password(org_admin_password)
-                    user.is_active = True
-                    user.status = User.STATUS_ACTIVE
-                    user.save(update_fields=["password", "is_active", "status"])
-                else:
-                    _send_invite_link(user.email, organization=org)
-
+            should_invite = not org_admin_password and (created or can_reinvite(user, org))
             role, _ = Role.objects.get_or_create(
                 name="org_admin", defaults={"description": "Organization Admin"}
             )
             OrganizationMember.objects.get_or_create(
                 organization=org, user=user, defaults={"role": role}
             )
+            if should_invite:
+                _send_invite_link(user.email, organization=org,
+                                  created_by=getattr(self.context.get("request"), "user", None))
 
         return org
 
@@ -187,28 +195,23 @@ class OrganizationMemberSerializer(serializers.ModelSerializer):
     def validate_role_name(self, value):
         if not Role.objects.filter(name=value).exists():
             raise serializers.ValidationError(f"Role '{value}' does not exist.")
+        if value not in ("org_admin", "teacher", "student"):
+            raise serializers.ValidationError("Only organization roles may be assigned here.")
         return value
 
+    @transaction.atomic
     def create(self, validated_data):
-        email = validated_data.pop("user_email")
+        email = canonical_email(validated_data.pop("user_email"))
         role_name = validated_data.pop("role_name")
         org = validated_data["organization"]
 
-        if OrganizationMember.objects.filter(organization=org, user__email=email).exists():
+        if OrganizationMember.objects.filter(organization=org, user__email__iexact=email).exists():
             raise serializers.ValidationError({"user_email": "This email is already a member of this organization."})
 
-        user, created = User.objects.get_or_create(
-            email=email,
-            defaults={
-                "first_name": "Invited",
-                "last_name": "User",
-                "is_active": False,
-            },
-        )
-
-        if created or can_reinvite(user, org):
-            _send_invite_link(user.email, organization=org)
-
+        user, created = get_or_create_pending_account(email, {
+            "first_name": "Invited", "last_name": "User",
+        })
+        should_invite = created or can_reinvite(user, org)
         role = Role.objects.get(name=role_name)
         member, _ = OrganizationMember.objects.get_or_create(
             organization=org,
@@ -219,6 +222,9 @@ class OrganizationMemberSerializer(serializers.ModelSerializer):
         if member.role != role:
             member.role = role
             member.save()
+        if should_invite:
+            _send_invite_link(user.email, organization=org,
+                              created_by=getattr(self.context.get("request"), "user", None))
         return member
 
 class StaffSerializer(serializers.ModelSerializer):
@@ -441,21 +447,16 @@ class StaffSerializer(serializers.ModelSerializer):
             "status": status or User.STATUS_PENDING,
         }
 
-        user, created = User.objects.get_or_create(
-            email=email,
-            defaults=defaults,
-        )
+        user, created = get_or_create_pending_account(email, defaults)
         organization = Organization.objects.filter(id=org_id).first()
-        if created or can_reinvite(user, organization):
-            _send_invite_link(user.email, organization=organization)
-            user.refresh_from_db()
-        elif can_edit_shared_account(user, organization, actor=self._actor()):
+        should_invite = created or can_reinvite(user, organization)
+        if not should_invite and can_edit_shared_account(user, organization, actor=self._actor()):
             user.first_name = first_name
             user.last_name = last_name
             if phone_number:
                 user.phone_number = phone_number
             user.save()
-        return user
+        return user, should_invite
 
     def _get_or_create_member(self, user, role_name, batches, org_id):
         role = Role.objects.get(name=role_name)
@@ -484,8 +485,9 @@ class StaffSerializer(serializers.ModelSerializer):
         # Teacher assignment notification emails can be enabled when a custom email template is configured.
         pass
 
+    @transaction.atomic
     def create(self, validated_data):
-        email = validated_data.pop("user_email")
+        email = canonical_email(validated_data.pop("user_email"))
         role_name = validated_data.pop("role_name")
         first_name = validated_data.pop("first_name", "Staff")
         last_name = validated_data.pop("last_name", "Member")
@@ -495,11 +497,14 @@ class StaffSerializer(serializers.ModelSerializer):
         assigned_courses_data = validated_data.pop("assigned_courses", None)
         org_id = self.context['view'].kwargs.get('org_pk')
 
-        user = self._get_or_create_user(email, first_name, last_name, phone_number, status, org_id)
+        user, should_invite = self._get_or_create_user(email, first_name, last_name, phone_number, status, org_id)
         member = self._get_or_create_member(user, role_name, batches, org_id)
         
         # Sync Initial courses
         self._sync_teacher_courses(user, member.organization, batches, assigned_courses_data)
+
+        if should_invite:
+            _send_invite_link(user.email, organization=member.organization, created_by=self._actor())
 
         # Manually send assignment email now that courses are synced
         self._send_teacher_assignment_email(user, batches, role_name, assigned_courses_data)
@@ -553,11 +558,18 @@ class BatchSerializer(serializers.ModelSerializer):
             batch.courses.set(courses)
         return batch
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        # Serialize updates so an unchanged/retried PATCH cannot emit notices.
+        instance = Batch.objects.select_for_update().get(pk=instance.pk)
+        old_dates = (instance.start_date, instance.end_date)
+        old_courses = set(instance.courses.values_list("pk", flat=True))
         courses = validated_data.pop("courses", None)
         batch = super().update(instance, validated_data)
         if courses is not None:
             batch.courses.set(courses)
+        added = set(batch.courses.values_list("pk", flat=True)) - old_courses
+        queue_batch_change(batch, old_dates, added)
         return batch
 
     def validate(self, data):
@@ -634,8 +646,9 @@ class BatchStudentSerializer(serializers.ModelSerializer):
             pass
         return data
 
+    @transaction.atomic
     def update(self, instance, validated_data):
-
+        instance = BatchStudent.objects.select_for_update().get(pk=instance.pk)
 
         # Extract user profile fields
         first_name = validated_data.pop('first_name', None)
@@ -664,8 +677,12 @@ class BatchStudentSerializer(serializers.ModelSerializer):
             user.save()
 
         # Ensure course remains None for students (Inheritance from Batch)
+        old_batch_id = instance.batch_id
         validated_data['course'] = None
-        return super().update(instance, validated_data)
+        updated = super().update(instance, validated_data)
+        if updated.batch_id != old_batch_id:
+            queue_batch_enrollment(updated)
+        return updated
 
     def get_course_detail(self, obj):
         if obj.course:
@@ -863,6 +880,7 @@ class OrganizationStudentListSerializer(serializers.ModelSerializer):
         except ValueError:
             return student_id_val
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         # 1. Handle user profile updates (first_name, last_name, phone_number)
         user_data = validated_data.pop('user', None)
@@ -896,11 +914,13 @@ class OrganizationStudentListSerializer(serializers.ModelSerializer):
                 if 'course' in validated_data:
                     batch_student_defaults['course'] = validated_data.get('course')
 
-                BatchStudent.objects.update_or_create(
+                enrollment, enrollment_created = BatchStudent.objects.update_or_create(
                     batch=batch,
                     student=instance,
                     defaults=batch_student_defaults
                 )
+                if enrollment_created:
+                    queue_batch_enrollment(enrollment)
 
             instance.batches.set(new_batches)
         elif student_id_val is not None:
@@ -955,9 +975,10 @@ class OrganizationStudentCreateSerializer(serializers.Serializer):
     def validate_email(self, value):
         # Ensure the user is not already a member/student of this organization
         view = self.context.get('view')
+        value = canonical_email(value)
         if view:
             org_id = view.kwargs.get('org_pk')
-            if OrganizationMember.objects.filter(organization_id=org_id, user__email=value, is_deleted=False).exists():
+            if OrganizationMember.objects.filter(organization_id=org_id, user__email__iexact=value, is_deleted=False).exists():
                 raise serializers.ValidationError("A member with this email already exists in the organization.")
         return value
 

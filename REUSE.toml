@@ -74,6 +74,13 @@ path = [
 SPDX-FileCopyrightText = "NOASSERTION"
 SPDX-License-Identifier = "LicenseRef-VSPH-Brand"
 
+# Original generated illustration for the LMS sign-in screen. Unlike the
+# existing VSPH logos above, this is first-party non-logo artwork.
+[[annotations]]
+path = "frontend/public/branding/lms-login-artwork.webp"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "Apache-2.0"
+
 # Written by the Flutter tool, not by this project: the plugin registrants are
 # regenerated on every build, and these are the template's own icons — the
 # `flutter_launcher_icons` block in pubspec.yaml configures Android and iOS

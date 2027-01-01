@@ -114,6 +114,7 @@ export default function StudentsTab() {
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null)
   const [form, setForm] = useState<StudentForm>(EMPTY_STUDENT_FORM)
   const [editLoading, setEditLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   // Bulk upload
   const [showBulkModal, setShowBulkModal] = useState(false)
@@ -167,6 +168,7 @@ export default function StudentsTab() {
 
   const handleFormSubmit = async (e: SyntheticEvent) => {
     e.preventDefault()
+    if (saving || editLoading) return
     if (!form.firstName.trim() || !form.lastName.trim() || !form.email.trim()) {
       showToast('First name, last name, and email are required.', 'warning')
       return
@@ -180,12 +182,13 @@ export default function StudentsTab() {
       return
     }
     const targetBatchId = form.batchIds[0] || selectedBatchId
-    if (!targetBatchId) {
+    if (viewMode === 'batch' && !targetBatchId) {
       showToast('Please select a batch.', 'warning')
       return
     }
 
     const { batchNum, payload } = buildStudentPayload(targetBatchId)
+    setSaving(true)
     try {
       if (editingStudentId) {
         const updatePayload = { ...payload, is_active: form.isActive }
@@ -203,6 +206,8 @@ export default function StudentsTab() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Request failed.', 'error')
       return
+    } finally {
+      setSaving(false)
     }
     refresh()
   }
@@ -249,17 +254,19 @@ export default function StudentsTab() {
       const d = full.student_detail
       const firstName = (d?.first_name ?? full.first_name ?? s.firstName) || ''
       const lastName = (d?.last_name ?? full.last_name ?? s.lastName) || ''
+      const recipientEmail = d?.email ?? full.email ?? s.email
       const detailBatchIds = full.batch_ids ? full.batch_ids.map(String) : (full.batch != null ? [String(full.batch)] : s.batchIds)
       setDetails({
         name: `${firstName} ${lastName}`.trim() || '—',
-        email: (d?.email ?? full.email ?? s.email) || '—',
+        email: recipientEmail || '—',
         phone: (d?.phone_number ?? full.phone_number ?? s.phone ?? '') || '—',
         studentId: (d?.student_id ?? full.student_id ?? s.studentId ?? '') || '—',
         batch: detailBatchIds.map((id) => batches.find((b) => b.id === id)?.name).filter(Boolean).join(', ') || '—',
         course: getCourseTitle(full.course_detail) ?? '—',
         enrolledAt: full.enrolled_at ? new Date(full.enrolled_at).toLocaleString() : '—',
-        userStatus: d?.status ?? s.userStatus ?? '',
-        studentUuid,
+        userStatus: d?.status ?? full.status ?? s.userStatus ?? '',
+        // A batch enrollment's ID can be a membership ID, not the user UUID.
+        reinviteIdentifier: viewMode === 'org' ? String(full.id ?? studentUuid) : recipientEmail,
       })
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load student details.', 'error')
@@ -270,12 +277,14 @@ export default function StudentsTab() {
   }
 
   const handleDetailReinvite = async () => {
-    if (!details) return
+    if (!details?.reinviteIdentifier || detailReinviting) return
+    const target = details.reinviteIdentifier
     setDetailReinviting(true)
     try {
-      await reinviteUserApi(details.studentUuid || details.email)
-      setDetails((d) => (d ? { ...d, userStatus: 'reinvited' } : d))
-      showToast('Invitation resent successfully.', 'success')
+      await reinviteUserApi(target)
+      setDetails((d) => d?.reinviteIdentifier === target ? { ...d, userStatus: 'reinvited' } : d)
+      showToast('Invitation email accepted for delivery.', 'success')
+      fetchStudents()
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to resend invitation.', 'error')
     } finally {
@@ -333,9 +342,9 @@ export default function StudentsTab() {
 
       <StudentFormModal
         open={showFormModal}
-        onClose={closeForm}
+        onClose={() => { if (!saving) closeForm() }}
         editingStudentId={editingStudentId}
-        editLoading={editLoading}
+        editLoading={editLoading || saving}
         form={form}
         setForm={setForm}
         batches={batches}

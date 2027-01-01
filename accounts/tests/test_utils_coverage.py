@@ -40,6 +40,7 @@ def test_get_subdomain_handles_case_and_port(host, expected):
 
 def test_validate_non_dummy_email_accepts_real_email():
     assert validate_non_dummy_email(" real.user@company.com ") == "real.user@company.com"
+    assert validate_non_dummy_email(" test@company.com ") == "test@company.com"
 
 
 @pytest.mark.parametrize("value,error_text", [
@@ -47,6 +48,12 @@ def test_validate_non_dummy_email_accepts_real_email():
     ("not-an-email", "Enter a valid email address."),
     ("dummy@company.com", "Dummy email addresses are not allowed."),
     ("real@mailinator.com", "Dummy email addresses are not allowed."),
+    ("test@example.invalid", "Dummy email addresses are not allowed."),
+    ("test@example.com", "Dummy email addresses are not allowed."),
+    ("test@some-company.test", "Dummy email addresses are not allowed."),
+    ("noreply@company.com", "Dummy email addresses are not allowed."),
+    ("test@localhost", "Enter a valid email address."),
+    ("test@company.com\nBcc: other@company.com", "Enter a valid email address."),
 ])
 def test_validate_non_dummy_email_rejects_invalid_and_dummy_values(value, error_text):
     with pytest.raises(serializers.ValidationError) as exc:

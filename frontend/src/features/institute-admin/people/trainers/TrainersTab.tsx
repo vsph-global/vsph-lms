@@ -62,6 +62,7 @@ export default function TrainersTab() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<TrainerForm>(EMPTY_TRAINER_FORM)
   const [formLoading, setFormLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   // Bulk upload
   const [showBulkModal, setShowBulkModal] = useState(false)
@@ -181,12 +182,14 @@ export default function TrainersTab() {
 
   const handleFormSubmit = async (e: SyntheticEvent) => {
     e.preventDefault()
+    if (saving || formLoading) return
     if (!orgId) {
       showToast('No organization found for this user.', 'error')
       return
     }
     const batchNums = form.batches.map(Number).filter((n) => !Number.isNaN(n))
     const assignedCourseNums = form.courses.map(Number).filter((n) => !Number.isNaN(n))
+    setSaving(true)
     try {
       if (editingId) {
         await updateStaffApi(orgId, editingId, {
@@ -216,6 +219,8 @@ export default function TrainersTab() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save trainer.', 'error')
       return
+    } finally {
+      setSaving(false)
     }
     setForm(EMPTY_TRAINER_FORM)
     closeForm()
@@ -253,12 +258,16 @@ export default function TrainersTab() {
   }
 
   const handleReinvite = async () => {
-    if (!details) return
+    if (!details || reinviting) return
+    const target = details.userUuid || details.email
+    if (!target || target === '—') return
+    const memberId = details.id
     setReinviting(true)
     try {
-      await reinviteUserApi(details.userUuid || details.email)
-      showToast('Invitation resent successfully.', 'success')
-      setDetails((d) => (d ? { ...d, userStatus: 'reinvited' } : d))
+      await reinviteUserApi(target)
+      showToast('Invitation email accepted for delivery.', 'success')
+      setDetails((d) => d?.id === memberId ? { ...d, userStatus: 'reinvited' } : d)
+      await fetchStaff()
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to resend invitation.', 'error')
     } finally {
@@ -370,9 +379,9 @@ export default function TrainersTab() {
 
       <TrainerFormModal
         open={showFormModal}
-        onClose={closeForm}
+        onClose={() => { if (!saving) closeForm() }}
         editing={Boolean(editingId)}
-        loading={formLoading}
+        loading={formLoading || saving}
         form={form}
         setForm={setForm}
         batches={batches}

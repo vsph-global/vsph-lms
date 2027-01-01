@@ -77,7 +77,7 @@ def test_staff_serializer_resends_invite_for_existing_inactive_user(mock_send_in
     member = ser.save()
 
     assert isinstance(member, OrganizationMember)
-    mock_send_invite.assert_called_once_with("inactive_staff@o.com", organization=org)
+    mock_send_invite.assert_called_once_with("inactive_staff@o.com", organization=org, created_by=None)
 import pytest
 from organizations.serializers import OrganizationSerializer
 from organizations.models import Organization

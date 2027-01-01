@@ -120,6 +120,8 @@ def evaluate_assignment_submission(submission_id):
             # to inactive learners or on archived content.
             if not assessment.is_deleted:
                 reconcile_node_completion(member, node)
+                from lms_core.notification_emails import queue_assignment_result
+                queue_assignment_result(submission)
 
     return f'Processed Submission ID: {submission_id} | Status: {submission.status}'
 

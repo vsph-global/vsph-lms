@@ -4,8 +4,8 @@
 import { Loader2, MailCheck } from 'lucide-react'
 
 /**
- * "Reinvite" action shown in a user's details modal when their invite has
- * expired. Shared by the trainer and student details modals.
+ * "Reinvite" action for unaccepted invites, including pending delivery
+ * failures and expired links. Shared by trainer and student details modals.
  */
 export default function ReinviteButton({
   onReinvite,

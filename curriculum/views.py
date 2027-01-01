@@ -1803,6 +1803,7 @@ class TeacherTaskReviewAPIView(APIView):
             submission = get_object_or_404(TaskSubmission.objects.select_for_update(), pk=submission.pk)
             if member.organization_id != submission.task.node.module.course.organization_id:
                 return Response({'detail': PERMISSION_DENIED_MESSAGE}, status=status.HTTP_403_FORBIDDEN)
+            previous_review = (submission.status, submission.awarded_score, submission.feedback)
             submission.status = data['decision']
             if 'awarded_score' in data:
                 submission.awarded_score = data['awarded_score']
@@ -1812,6 +1813,9 @@ class TeacherTaskReviewAPIView(APIView):
             submission.graded_at = timezone.now()
             submission.save()
             reconcile_node_completion(member, submission.task.node)
+            if previous_review != (submission.status, submission.awarded_score, submission.feedback):
+                from lms_core.notification_emails import queue_assignment_result
+                queue_assignment_result(submission, manual=True)
 
         return Response(TaskSubmissionSerializer(submission, context={'request': request}).data)
 

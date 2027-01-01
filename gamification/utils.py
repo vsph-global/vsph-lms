@@ -89,6 +89,9 @@ def get_or_create_course_certificate(user, course, organization=None):
             'certificate_type': 'Course'
         }
     )
+    if created:
+        from lms_core.notification_emails import queue_certificate_ready
+        queue_certificate_ready(certificate)
     return certificate, created, None
 
 

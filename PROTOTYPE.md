@@ -83,9 +83,11 @@ original migration source, not a replacement or duplicate. The Django model
 default is false; existing flag values are not changed. A new empty database
 applies the migration normally; an already initialized matching 138-migration
 pilot is read-only adopted. The adoption guard requires the exact migration
-history and observed column shape. Administratively created users keep the
-official temporary-password welcome workflow; the credential email uses
-the verified mail provider and canonical LMS login path, never console logs.
+history and observed column shape. Newly created users now remain pending
+with an unusable password until they complete the existing one-time account
+setup invitation at the canonical LMS password-setting path. The invitation
+uses the verified mail provider; direct account creation refuses console or
+dummy delivery. Previously issued temporary-password sessions remain supported.
 
 
 A flagged account can authenticate only to change its password or log out;

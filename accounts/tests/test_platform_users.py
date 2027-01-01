@@ -3,6 +3,7 @@
 
 from datetime import timedelta
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -94,7 +95,9 @@ def test_platform_user_directory_filters_and_permissions(platform):
 
 
 @pytest.mark.django_db
-def test_superadmin_creates_invited_user_with_org_membership(platform):
+def test_superadmin_creates_invited_user_with_org_membership(platform, settings):
+    settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+    settings.FRONTEND_URL = "https://app.vsph.in"
     client = _client(platform["superuser"])
     payload = {
         "email": "new.user@lms.com",
@@ -104,23 +107,61 @@ def test_superadmin_creates_invited_user_with_org_membership(platform):
         "role_id": platform["roles"]["teacher"].id,
         "organization_id": platform["org"].id,
     }
-    with patch("accounts.views.send_welcome_email") as mock_welcome:
+    with patch("accounts.views.send_html_email_via_ses") as sender:
         res = client.post("/lms/api/users/", payload, format="json")
     assert res.status_code == status.HTTP_201_CREATED, res.data
     assert res.data["email"] == "new.user@lms.com"
-    assert res.data["status"] == User.STATUS_ACTIVE
+    assert res.data["status"] == User.STATUS_PENDING
+    assert not res.data["is_active"]
+    assert "password" not in res.data
     user = User.objects.get(email="new.user@lms.com")
-    assert user.is_active is True
-    assert user.must_change_password is True
+    assert not user.is_active and not user.has_usable_password()
+    assert not user.must_change_password
     assert OrganizationMember.objects.filter(
         organization=platform["org"], user=user, role__name="teacher"
     ).exists()
-    mock_welcome.assert_called_once()
-    email, temp_password, org_name = mock_welcome.call_args.args
-    assert email == "new.user@lms.com"
-    assert len(temp_password) == 12
-    assert user.check_password(temp_password)
-    assert org_name == platform["org"].name
+    sender.assert_called_once()
+    mail = sender.call_args.kwargs
+    assert mail["recipient_list"] == [user.email]
+    assert mail["organization"] == platform["org"]
+    assert "Set up your LMS account" in mail["html_body"]
+    assert "Temporary Password" not in mail["html_body"] + mail["text_body"]
+    url = next(word for word in mail["text_body"].split() if word.startswith("https://"))
+    parsed = urlsplit(url)
+    assert (parsed.scheme, parsed.netloc, parsed.path) == ("https", "app.vsph.in", "/lms/reset-password")
+    token = parse_qs(parsed.query)["token"][0]
+    invite = InviteToken.objects.get(user=user, is_revoked=False, is_used=False)
+    assert invite.token == token and invite.created_by == platform["superuser"]
+    assert invite.organization == platform["org"] and invite.attempt_number == 1
+    assert invite.expires_at > timezone.now()
+
+    # The setup link, not an administrator-generated password, activates the
+    # account. Weak attempts do not consume it, and success consumes it once.
+    anonymous = APIClient()
+    chosen_password = "Synthetic-local-passphrase-478!"
+    assert anonymous.post("/lms/api/auth/login/", {"email": user.email, "password": chosen_password}, format="json").status_code == 400
+    verified = anonymous.get("/lms/api/auth/verify-invite/", {"token": token})
+    assert verified.status_code == 200
+    weak = anonymous.post("/lms/api/auth/reset-password/", {"token": token, "password": "12345678"}, format="json")
+    assert weak.status_code == 400
+    user.refresh_from_db()
+    invite.refresh_from_db()
+    assert not user.is_active and not user.has_usable_password() and not invite.is_used
+    accepted = anonymous.post("/lms/api/auth/reset-password/", {"token": token, "password": chosen_password}, format="json")
+    assert accepted.status_code == 200
+    user.refresh_from_db()
+    invite.refresh_from_db()
+    assert user.is_active and user.status == User.STATUS_ACTIVE
+    assert user.check_password(chosen_password) and not user.must_change_password
+    assert invite.is_used and invite.is_revoked
+    for endpoint in ("reset-password", "accept-invite"):
+        assert anonymous.post(f"/lms/api/auth/{endpoint}/", {"token": token, "password": "Another-local-passphrase-579!"}, format="json").status_code == 400
+    logged_in = anonymous.post("/lms/api/auth/login/", {"email": user.email, "password": chosen_password}, format="json")
+    assert logged_in.status_code == 200 and "access" in logged_in.data
+    assert not logged_in.data["user"]["is_superuser"]
+    assert logged_in.data["user"]["roles"] == ["teacher"]
+    assert [org["org_id"] for org in logged_in.data["user"]["organizations"]] == [platform["org"].id]
+    assert OrganizationMember.objects.filter(organization=platform["org"], user=user, role__name="teacher").exists()
 
     # Cannot create superadmins or users without a valid organization.
     bad_role = {**payload, "email": "bad.role@lms.com", "role_id": platform["roles"]["superadmin"].id}

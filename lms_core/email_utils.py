@@ -232,12 +232,18 @@ def _send_html_email_via_resend(*, source, subject, text_body, html_body, recipi
             json=payload, timeout=(3, 5), allow_redirects=False,
         )
         if not 200 <= response.status_code < 300:
+            logger.warning("LMS Resend provider rejected request (HTTP %d)", response.status_code)
             raise EmailDeliveryError()
         message_id = str(uuid.UUID(response.json()["id"]))
-    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
-        # Provider responses and exceptions may contain addresses, body or
-        # credentials. Account endpoints must never expose/log those details.
+    except requests.RequestException:
+        # Static categories only. Provider errors can contain API keys,
+        # recipient addresses, setup links and complete message content.
+        logger.warning("LMS Resend transport request failed")
         raise EmailDeliveryError() from None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        logger.warning("LMS Resend provider returned malformed acknowledgement")
+        raise EmailDeliveryError() from None
+    logger.info("LMS Resend accepted request for delivery")
     return {"MessageId": message_id}
 
 
@@ -253,17 +259,27 @@ def send_html_email_via_ses(
 ) -> dict:
     if getattr(settings, 'LMS_EMAIL_DISABLED', False):
         raise EmailDeliveryError('Email delivery is disabled in this pilot.')
-    source = resolve_from_email(organization)
     reply_to_addresses = reply_to
-
     if reply_to_addresses is None and organization and getattr(organization, "contact_email", ""):
         reply_to_addresses = [organization.contact_email]
 
     if getattr(settings, "LMS_EMAIL_PROVIDER", "") == "resend":
+        # The configured sender is the verified platform mailbox. Tenant name
+        # stays in branded body content, not a mutable provider From header.
+        # A legacy malformed optional contact address is not a prerequisite
+        # for sending a credential to its exact authorized recipient.
+        if reply_to is None and reply_to_addresses:
+            try:
+                _ensure_resend_mailboxes(reply_to_addresses)
+            except EmailDeliveryError:
+                logger.warning("Omitting invalid optional LMS organization reply-to")
+                reply_to_addresses = None
         return _send_html_email_via_resend(
-            source=source, subject=subject, text_body=text_body, html_body=html_body,
-            recipient_list=recipient_list, reply_to=reply_to_addresses,
+            source=settings.DEFAULT_FROM_EMAIL, subject=subject, text_body=text_body,
+            html_body=html_body, recipient_list=recipient_list, reply_to=reply_to_addresses,
         )
+
+    source = resolve_from_email(organization)
 
     from unittest.mock import Mock
     from lms_core.settings import get_secret
@@ -392,47 +408,3 @@ def render_branded_assignment_email(
     """
 
     return _render_branded_body(ctx, body_content_html)
-
-
-def send_welcome_email(to_email: str, temp_password: str, org_name: str = "LMS"):
-    """Send the established temporary-password welcome email securely."""
-    if getattr(settings, "LMS_EMAIL_DISABLED", False):
-        raise EmailDeliveryError()
-    if (getattr(settings, "LMS_EMAIL_PROVIDER", "") != "resend"
-            and settings.EMAIL_BACKEND.endswith(("console.EmailBackend", "dummy.EmailBackend"))):
-        # Never expose a temporary account password in a console or dev log.
-        raise EmailDeliveryError()
-    ensure_email_recipients([to_email])
-    login_url = build_frontend_url("/lms/login")
-
-    # Plain-text fallback body
-    text_body = (
-        f"You have been invited to join {org_name}.\n\n"
-        f"Email: {to_email}\n"
-        f"Temporary Password: {temp_password}\n\n"
-        f"Please log in and change your password immediately.\n"
-        f"Login here: {login_url}\n"
-    )
-
-    # HTML body; the temporary credential remains only in the approved email.
-    title = f"Welcome to {escape(org_name)}"
-    href = escape(login_url, quote=True)
-    html_body = _render_email_shell(
-        title,
-        f'''
-{_email_heading(title, "New account")}
-<p style="margin:0 0 16px"><strong>Email:</strong> {escape(to_email)}</p>
-<p style="margin:0 0 16px;overflow-wrap:anywhere"><strong>Temporary Password:</strong> {escape(temp_password)}</p>
-{_email_button("Login Now", href)}
-<p style="margin:0 0 16px;color:#334155;font-size:14px;line-height:1.65">Please change your password after your first login for security reasons.</p>
-{_email_link_note("This is an automated no-reply email. Please do not reply to this message.", href)}
-''',
-        "Automated account security message.",
-    )
-
-    return send_html_email_via_ses(
-        subject=f"Welcome to {org_name} - Your Login Credentials",
-        text_body=text_body,
-        html_body=html_body,
-        recipient_list=[to_email],
-    )

@@ -195,7 +195,7 @@ export default function OrganizationFormModal({
                 autoComplete="new-password"
               />
               <p className="text-xs text-slate-500 mt-1">
-                Set a first-time password, or leave blank to send an invite link.
+                For a new admin only. They must change it on first sign-in. Leave blank to send an invite link instead.
               </p>
             </div>
           </div>

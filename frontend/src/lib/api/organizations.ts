@@ -6,6 +6,7 @@ import {
   apiGetBlob,
   apiPost,
   apiPostFormData,
+  apiPostFormDataWithHeaders,
   apiPatchFormData,
   apiPut,
   apiPatch,
@@ -1632,17 +1633,31 @@ export async function deleteStaffApi(
   return apiDelete(ep.staff.detail(orgId, staffId));
 }
 
+export interface InvitationDeliveryCounts {
+  accepted_count: number;
+  failed_count: number;
+  skipped_count: number;
+}
+
+async function postBulkInviteFile(path: string, form: FormData): Promise<InvitationDeliveryCounts | null> {
+  const { headers } = await apiPostFormDataWithHeaders<unknown>(path, form);
+  const counts = ["Accepted", "Failed", "Skipped"].map((name) => headers.get(`X-LMS-Invite-${name}`));
+  if (!counts.every((count) => count !== null && /^\d+$/.test(count) && Number.isSafeInteger(Number(count)))) return null;
+  const [accepted_count, failed_count, skipped_count] = counts.map(Number);
+  return { accepted_count, failed_count, skipped_count };
+}
+
 export async function bulkUploadStaffApi(
   orgId: string,
   file: File,
   roleName: string,
   batchId?: number,
-): Promise<unknown> {
+): Promise<InvitationDeliveryCounts | null> {
   const fd = new FormData();
   fd.append("file", file);
   fd.append("role_name", roleName);
   if (batchId !== undefined) fd.append("batch_id", String(batchId));
-  return apiPostFormData(ep.staff.bulkUpload(orgId), fd);
+  return postBulkInviteFile(ep.staff.bulkUpload(orgId), fd);
 }
 
 /* ═══════════════════════ Students ═══════════════════════ */
@@ -1728,10 +1743,10 @@ export function bulkUploadStudentsFileApi(
   orgId: string,
   batchId: string,
   file: File,
-): Promise<unknown> {
+): Promise<InvitationDeliveryCounts | null> {
   const fd = new FormData();
   fd.append("file", file);
-  return apiPostFormData(ep.students.bulkUploadFile(orgId, batchId), fd);
+  return postBulkInviteFile(ep.students.bulkUploadFile(orgId, batchId), fd);
 }
 
 /** Download the Excel template used for bulk-assigning students to a batch. */

@@ -7,7 +7,7 @@ import Button from '@/components/ui/Button'
 import FileDropZone from '@/features/institute-admin/people/components/FileDropZone'
 import { showToast } from '@/lib/toastApi'
 import { getOrganizationsApi, type ApiOrganization } from '@/lib/api/organizations'
-import { bulkUploadUsersApi, getRolesApi, type Role } from '@/lib/api/users'
+import { bulkUploadUsersApi, getRolesApi, type BulkUploadUsersResponse, type Role } from '@/lib/api/users'
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: 'Organization Admin',
@@ -43,6 +43,8 @@ export default function BulkUploadUsersModal({
   const [orgs, setOrgs] = useState<ApiOrganization[]>([])
   const [loadingOptions, setLoadingOptions] = useState(true)
   const [uploading, setUploading] = useState(false)
+  const [result, setResult] = useState<BulkUploadUsersResponse | null>(null)
+  const delivery = result?.invitation_delivery
 
   useEffect(() => {
     let active = true
@@ -68,7 +70,8 @@ export default function BulkUploadUsersModal({
   const handleClose = () => {
     if (uploading) return
     setFile(null)
-    onClose()
+    if (result) onUploaded()
+    else onClose()
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -80,12 +83,17 @@ export default function BulkUploadUsersModal({
     setUploading(true)
     try {
       const res = await bulkUploadUsersApi(file, Number(roleId), Number(organizationId))
-      showToast(
-        `${res.created_count} ${res.created_count === 1 ? 'user' : 'users'} uploaded and invited.`,
-        'success',
-      )
-      handleClose()
-      onUploaded()
+      const report = res.invitation_delivery
+      const created = `${res.created_count} ${res.created_count === 1 ? 'user' : 'users'} created.`
+      if (!report || report.failed_count > 0) {
+        setResult(res)
+        showToast(`${created} ${report
+          ? `${report.failed_count} invitation(s) could not be sent.`
+          : 'Invitation delivery could not be verified.'}`, 'warning')
+      } else {
+        showToast(`${created} ${report.accepted_count} invitation(s) accepted for delivery.`, 'success')
+        onUploaded()
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Bulk upload failed.', 'error')
     } finally {
@@ -96,6 +104,23 @@ export default function BulkUploadUsersModal({
   return (
     <Modal open={open} onClose={handleClose} maxWidth="max-w-md">
       <h2 className="text-base font-bold text-slate-800 mb-1">Bulk Upload Users</h2>
+      {result ? (
+        <div className="space-y-4" role="status">
+          <p className="text-sm text-slate-700">{result.created_count} user(s) created.</p>
+          {delivery ? (
+            <>
+              <p className="text-sm text-slate-700">
+                {delivery.accepted_count} invitation(s) accepted for delivery. {delivery.failed_count} could not be sent.
+              </p>
+              <ul className="max-h-40 overflow-y-auto list-disc pl-5 text-sm text-slate-700">
+                {delivery.failed_users.map((user) => <li key={user.id}>{user.email}</li>)}
+              </ul>
+            </>
+          ) : <p className="text-sm text-amber-700">Invitation delivery could not be verified.</p>}
+          <p className="text-sm text-slate-600">The accounts already exist. Open affected users in the directory and choose Reinvite; do not upload them again.</p>
+          <div className="flex justify-end"><Button onClick={handleClose}>Done</Button></div>
+        </div>
+      ) : <>
       <p className="text-xs text-slate-500 mb-1">
         Accepted columns: <span className="font-mono">email, first_name, last_name, phone_number</span>
       </p>
@@ -168,6 +193,7 @@ export default function BulkUploadUsersModal({
           </Button>
         </div>
       </form>
+      </>}
     </Modal>
   )
 }

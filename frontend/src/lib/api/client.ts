@@ -218,6 +218,13 @@ export async function apiPostFormDataRaw(path: string, formData: FormData): Prom
   return res
 }
 
+/** POST form data and retain response metadata for bulk invitation results. */
+export async function apiPostFormDataWithHeaders<T>(path: string, formData: FormData): Promise<{ data: T; headers: Headers }> {
+  const res = await apiPostFormDataRaw(path, formData)
+  if (!res.ok) await handleErrorResponse(res)
+  return { data: await res.json() as T, headers: res.headers }
+}
+
 /** PATCH multipart/form-data (e.g. file uploads). Do not set Content-Type - browser adds boundary. */
 export function apiPatchFormData<T>(path: string, formData: FormData): Promise<T> {
   return formDataRequest<T>('PATCH', path, formData)

@@ -25,6 +25,7 @@ from rest_framework import viewsets, status, filters, mixins
 from rest_framework.decorators import action
 from rest_framework.parsers import JSONParser, FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -40,7 +41,6 @@ from lms_core.email_utils import (
     render_branded_email,
     render_resend_password_reset_email,
     send_html_email_via_ses,
-    send_welcome_email,
 )
 from accounts.authentication import PASSWORD_CHANGE_ONLY_CLAIM
 from accounts.credential_links import (
@@ -52,6 +52,7 @@ from accounts.credential_links import (
     resolve_credential_link,
 )
 from .models import InviteToken
+from accounts.onboarding import account_candidates, canonical_email, deliver_invitation_batch
 from .serializers import (
     UserSerializer,
     UserUpdateSerializer,
@@ -128,70 +129,80 @@ def _build_orgs_payload(memberships, include_name=False):
 # ── Password Authentication ──────────────────────────────────────────────────
 
 
-def _send_invite_link(user_email: str, organization=None, created_by=None):
-    """
-    Create a DB-backed invite token, revoke any previous tokens for the same
-    user, and send the invitation email.
-    """
-    if getattr(settings, 'LMS_EMAIL_DISABLED', False):
-        raise EmailDeliveryError('Email invitations are disabled in this pilot.')
-    ensure_email_recipients([user_email])
-    with transaction.atomic():
-        user = User.objects.select_for_update().get(email=user_email)
-        # A concurrent invitation acceptance may have activated this account
-        # since the caller checked its eligibility. Do not deactivate it again.
-        if user.is_active:
-            logger.info("Skipping invitation for already active user %s", user.pk)
-            return
+@transaction.atomic
+def _send_invite_link(user_email: str, organization=None, created_by=None, *, resend=False):
+    """Issue one target-bound invitation; rejected delivery preserves old state."""
+    if (getattr(settings, "LMS_EMAIL_DISABLED", False)
+            or (getattr(settings, "LMS_EMAIL_PROVIDER", "") != "resend"
+                and settings.EMAIL_BACKEND.endswith(("console.EmailBackend", "dummy.EmailBackend")))):
+        raise EmailDeliveryError()
+    matches = account_candidates(user_email, lock=True)
+    if len(matches) != 1:
+        raise EmailDeliveryError()
+    user = matches[0]
+    if resend and created_by:
+        actor = User.objects.filter(pk=created_by.pk, is_active=True, must_change_password=False).first()
+        if not actor:
+            raise PermissionDenied()
+        if not actor.is_superuser:
+            from organizations.accounts import can_reinvite
+            from organizations.models import OrganizationMember
+            if not organization or not can_reinvite(user, organization) or not OrganizationMember.objects.filter(
+                user=actor, organization=organization, role__name="org_admin", is_active=True,
+                organization__is_active=True, organization__is_deleted=False,
+            ).exists() or not OrganizationMember.objects.filter(
+                user=user, organization=organization, is_active=True,
+            ).exists():
+                raise PermissionDenied()
+    if user.is_active:
+        return False
+    if user.status not in (User.STATUS_PENDING, User.STATUS_REINVITED, User.STATUS_EXPIRED):
+        raise drf_serializers.ValidationError({"detail": "Only pending, reinvited or expired accounts can receive an invitation."})
+    ensure_email_recipients([user.email])
 
-        InviteToken.objects.filter(user=user, is_revoked=False).update(is_revoked=True)
-        signed_value = _build_signed_token(user.email)
-        attempt_number = user.reinvite_count + 1
-        now = timezone.now()
-        InviteToken.objects.create(
-            user=user,
-            token=signed_value,
-            expires_at=now + timedelta(seconds=INVITE_EXPIRY_SECONDS),
-            attempt_number=attempt_number,
-            created_by=created_by,
-            organization=organization,
+    # The same account row is locked for issuance and redemption. Keep token
+    # revocation/counter updates in the delivery transaction, so a provider
+    # failure does not strand the account or invalidate a still-valid old link.
+    previous = InviteToken.objects.filter(user=user)
+    is_resend = resend or previous.exists() or user.last_invited_at is not None
+    count = user.reinvite_count + int(is_resend)
+    now = timezone.now()
+    previous.filter(is_revoked=False).update(is_revoked=True)
+    signed_value = _build_signed_token(user.email)
+    InviteToken.objects.create(
+        user=user, token=signed_value, expires_at=now + timedelta(seconds=INVITE_EXPIRY_SECONDS),
+        attempt_number=count + 1, created_by=created_by, organization=organization,
+    )
+    user.last_invited_at = now
+    user.reinvite_count = count
+    user.status = User.STATUS_REINVITED if is_resend else User.STATUS_PENDING
+    user.save(update_fields=["last_invited_at", "status", "reinvite_count"])
+
+    try:
+        invite_link = f"{build_frontend_url('/lms/reset-password')}?{urlencode({'token': signed_value})}"
+        organization_name = getattr(organization, "name", "") or "VSPH LMS"
+        text_message = (
+            f"You've been invited to join {organization_name}. "
+            f"Accept your invitation and set your password here: {invite_link}\n"
+            "This link will expire in 7 days and can be used once."
         )
-        user.last_invited_at = now
-        user.status = User.STATUS_PENDING if attempt_number == 1 else User.STATUS_REINVITED
-        user.is_active = False
-        user.save(update_fields=["last_invited_at", "status", "is_active"])
-
-    # Keep external email delivery outside the credential-row transaction.
-    # Both types of credential links use the shared password-setting screen.
-    invite_link = f"{build_frontend_url('/lms/reset-password')}?{urlencode({'token': signed_value})}"
-    organization_name = getattr(organization, "name", "") or "LMS"
-
-    text_message = (
-        f"You've been invited to join {organization_name}. "
-        f"Accept your invitation and set your password here: {invite_link}\n"
-        "This link will expire in 7 days."
-    )
-    html_message = render_branded_email(
-        title="You Have Been Invited",
-        intro=(
-            f"You have been invited to join {organization_name}. "
-            "Use the button below to activate your account and set your password. "
-            "This invitation link will expire in 7 days."
-        ),
-        cta_label="Accept Invitation",
-        cta_url=invite_link,
-        recipient_email=user_email,
-        organization=organization,
-        footer_note="You can also copy and paste this secure invitation link into your browser.",
-    )
-
-    send_html_email_via_ses(
-        subject="You have been invited to LMS",
-        text_body=text_message,
-        html_body=html_message,
-        recipient_list=[user_email],
-        organization=organization,
-    )
+        html_message = render_branded_email(
+            title="Set up your LMS account",
+            intro=(f"You have been invited to join {organization_name}. "
+                   "Use the button below to choose your password and activate your account. "
+                   "This invitation link will expire in 7 days and can be used once."),
+            cta_label="Set password", cta_url=invite_link, recipient_email=user.email,
+            organization=organization,
+            footer_note="You can also copy and paste this secure invitation link into your browser.",
+        )
+        send_html_email_via_ses(
+            subject="You have been invited to LMS", text_body=text_message,
+            html_body=html_message, recipient_list=[user.email], organization=organization,
+        )
+    except Exception:
+        logger.warning("LMS invitation delivery was not accepted")
+        raise EmailDeliveryError() from None
+    return True
 
 
 class VerifyInviteTokenView(APIView):
@@ -220,8 +231,9 @@ class VerifyInviteTokenView(APIView):
 
 
 def _send_password_reset_link(user_email: str, organization=None):
-    user = User.objects.filter(email=user_email, is_active=True).first()
-    if user is None or user.effective_status != User.STATUS_ACTIVE:
+    matches = account_candidates(user_email)
+    user = matches[0] if len(matches) == 1 else None
+    if user is None or not user.is_active or user.effective_status != User.STATUS_ACTIVE:
         return
     token = build_password_reset_token(user)
 
@@ -299,12 +311,9 @@ class LoginView(APIView):
     throttle_scope = "auth_login"
 
     def _validate_credentials(self, email, password):
-        try:
-            user = User.objects.get(email=email)
-            if user.check_password(password):
-                return user
-        except User.DoesNotExist:
-            pass
+        matches = account_candidates(email)
+        if len(matches) == 1 and matches[0].check_password(password):
+            return matches[0]
         return None
 
     def _validate_user_status(self, user):
@@ -417,7 +426,7 @@ class ForgotPasswordView(APIView):
         serializer.is_valid(raise_exception=True)
         email = serializer.validated_data.get("email", "")
 
-        candidates = list(User.objects.filter(email__iexact=email)[:2])
+        candidates = account_candidates(email)
         user = candidates[0] if len(candidates) == 1 else None
         if user and user.is_active and user.effective_status == User.STATUS_ACTIVE:
             membership = _get_active_org_memberships(user).first()
@@ -465,11 +474,10 @@ def _complete_credential_link(request, token: str, password: str, *, reset_endpo
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
-            if user.must_change_password:
-                try:
-                    validate_password(password, user)
-                except DjangoValidationError as exc:
-                    raise drf_serializers.ValidationError({"password": exc.messages}) from None
+            try:
+                validate_password(password, user)
+            except DjangoValidationError as exc:
+                raise drf_serializers.ValidationError({"password": exc.messages}) from None
             user.set_password(password)
             user.must_change_password = False
             update_fields = ["password", "must_change_password"]
@@ -730,7 +738,10 @@ class UserViewSet(
             ).filter(
                 Q(role__name=role) | Q(roles__name=role)
             ).values("user_id")
-            qs = qs.filter(Q(id__in=role_ids) | Q(id__in=member_ids))
+            if role == "superadmin":
+                qs = qs.filter(is_superuser=True)
+            else:
+                qs = qs.filter(Q(id__in=role_ids) | Q(id__in=member_ids))
 
         org_id = (self.request.query_params.get("organization") or "").strip()
         if org_id:
@@ -758,53 +769,37 @@ class UserViewSet(
         serializer.is_valid(raise_exception=True)
         role = serializer.validated_data.get("_resolved_role")
         org_id = serializer.validated_data.get("organization_id")
-        if role is None or role.name not in ("org_admin", "teacher", "student"):
-            return Response(
-                {"role_id": ["Only org_admin, teacher or student roles can be assigned."]},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if not org_id:
-            return Response(
-                {"organization_id": ["Organization is required."]},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        organization = Organization.objects.filter(id=org_id, is_active=True).first()
-        if not organization:
-            return Response(
-                {"organization_id": ["Organization not found or inactive."]},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        if role is None or role.name not in ("superadmin", "org_admin", "teacher", "student"):
+            return Response({"role_id": ["Invalid account role."]}, status=status.HTTP_400_BAD_REQUEST)
+        organization = None
+        if role.name != "superadmin":
+            if not org_id:
+                return Response({"organization_id": ["Organization is required."]}, status=status.HTTP_400_BAD_REQUEST)
+            organization = Organization.objects.filter(id=org_id, is_active=True).first()
+            if not organization:
+                return Response({"organization_id": ["Organization not found or inactive."]}, status=status.HTTP_400_BAD_REQUEST)
 
+        # A setup link is a bearer credential. Preserve the old single-account
+        # creation rule that disallows console/dummy credential delivery.
+        if (getattr(settings, "LMS_EMAIL_DISABLED", False)
+                or (getattr(settings, "LMS_EMAIL_PROVIDER", "") != "resend"
+                    and settings.EMAIL_BACKEND.endswith(("console.EmailBackend", "dummy.EmailBackend")))):
+            raise EmailDeliveryError()
         ensure_email_recipients([serializer.validated_data["email"]])
         with transaction.atomic():
+            # The invite serializer already creates a pending, inactive account
+            # with an unusable password. Do not generate or email a password.
             user = serializer.save()
-            OrganizationMember.objects.create(
-                organization=organization, user=user, role=role
-            )
-            # Generate a temporary password and flag for password change
-            import secrets
-            import string
-
-            temp_password = "".join(
-                secrets.choice(string.ascii_letters + string.digits)
-                for _ in range(12)
-            )
-            user.set_password(temp_password)
-            user.must_change_password = True
-            user.is_active = True
-            user.status = User.STATUS_ACTIVE
-            user.save(
-                update_fields=[
-                    "password",
-                    "must_change_password",
-                    "is_active",
-                    "status",
-                ]
-            )
+            if role.name == "superadmin":
+                UserRole.objects.get_or_create(user=user, role=role)
+            else:
+                OrganizationMember.objects.create(organization=organization, user=user, role=role)
             try:
-                send_welcome_email(user.email, temp_password, organization.name)
+                _send_invite_link(
+                    user.email, organization=organization, created_by=request.user
+                )
             except Exception:
-                logger.warning("LMS welcome email delivery was not accepted")
+                logger.warning("LMS account setup email delivery was not accepted")
                 raise EmailDeliveryError() from None
         user.refresh_from_db()
         return Response(
@@ -881,10 +876,10 @@ class UserViewSet(
             )
             valid = serializer.is_valid()
             errors = {key: [str(msg) for msg in msgs] for key, msgs in serializer.errors.items()}
-            if email and email.lower() in seen_emails:
+            if email and canonical_email(email) in seen_emails:
                 errors["email"] = ["Duplicate email in file."]
             if email:
-                seen_emails.add(email.lower())
+                seen_emails.add(canonical_email(email))
             if errors:
                 row_errors.append({"row": row_number, "email": email, "errors": errors})
             elif valid:
@@ -908,17 +903,13 @@ class UserViewSet(
                 )
                 users.append(user)
 
-        for user in users:
-            try:
-                _send_invite_link(
-                    user.email, organization=organization, created_by=request.user
-                )
-            except Exception:
-                logger.exception("Invite email delivery failed for %s", user.email)
-
+        invitation_delivery = deliver_invitation_batch(
+            [(user, organization, request.user) for user in users], sender=_send_invite_link,
+        )
         return Response(
             {
                 "created_count": len(users),
+                "invitation_delivery": invitation_delivery,
                 "users": UserSerializer(
                     users, many=True, context={"request": request}
                 ).data,
@@ -1040,7 +1031,6 @@ class ReinviteView(APIView):
     - Invalidates any previous active invite tokens.
     - Generates a fresh token with a new 7-day expiry.
     - Updates reinvite_count and last_invited_at on the user.
-    - Rate-limited to max 1 reinvite per 24 hours per user.
     - Accessible by SuperAdmin and OrgAdmin.
     """
 
@@ -1053,7 +1043,7 @@ class ReinviteView(APIView):
             "Resend an invitation email to a user who hasn't accepted yet. "
             "The {identifier} can be a User UUID or Email address. "
             "Invalidates any previous invite link and generates a fresh one. "
-            "Rate-limited: max 1 reinvite per 24 hours per user."
+            "Only a pending account can receive a new link."
         ),
         responses={
             200: inline_serializer(
@@ -1064,7 +1054,7 @@ class ReinviteView(APIView):
                     "last_invited_at": drf_serializers.DateTimeField(),
                 },
             ),
-            400: OpenApiResponse(description="User has already accepted their invite or rate limit exceeded."),
+            400: OpenApiResponse(description="User has already accepted their invite or cannot be reinvited."),
             403: OpenApiResponse(description="You do not have permission to reinvite this user."),
             404: OpenApiResponse(description="User not found."),
         },
@@ -1082,11 +1072,12 @@ class ReinviteView(APIView):
         
         # Try UUID lookup
         try:
-            val = uuid.UUID(identifier, version=4)
+            val = uuid.UUID(identifier)
             target_user = User.objects.filter(id=val).first()
         except ValueError:
             # Not a UUID, try email lookup
-            target_user = User.objects.filter(email=identifier).first()
+            matches = account_candidates(identifier)
+            target_user = matches[0] if len(matches) == 1 else None
 
         if not target_user:
             return Response(
@@ -1102,7 +1093,7 @@ class ReinviteView(APIView):
 
         # 2. Permission check: Requester must be superuser or org_admin of an org where target is a pending member
         target_memberships = OrganizationMember.objects.filter(
-            user=target_user, is_active=True
+            user=target_user, is_active=True, organization__is_active=True, organization__is_deleted=False
         ).values_list('organization_id', flat=True)
 
         if request.user.is_superuser:
@@ -1114,15 +1105,18 @@ class ReinviteView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             target_mem = OrganizationMember.objects.filter(
-                user=target_user, is_active=True
+                user=target_user, is_active=True, organization__is_active=True, organization__is_deleted=False
             ).select_related('organization').first()
-            org = target_mem.organization if target_mem else Organization.objects.first()
+            org = None if target_user.is_superuser else (target_mem.organization if target_mem else None)
+            if not target_user.is_superuser and org is None:
+                return Response({"detail": "Assign this account to an active organization before resending its invitation."},
+                                status=status.HTTP_400_BAD_REQUEST)
         else:
             admin_membership = OrganizationMember.objects.filter(
                 user=request.user,
                 organization_id__in=target_memberships,
                 role__name='org_admin',
-                is_active=True,
+                is_active=True, organization__is_active=True, organization__is_deleted=False,
             ).select_related('organization').first()
 
             # Only a superuser may reinvite an active or shared account
@@ -1133,27 +1127,22 @@ class ReinviteView(APIView):
                 )
             org = admin_membership.organization
 
-        # 6. Send the reinvite (revokes old tokens, creates new one, sends email)
-        # Increment reinvite count before sending invite
-        ensure_email_recipients([target_user.email])
-        target_user.reinvite_count += 1
-        target_user.save(update_fields=['reinvite_count'])
-
-        # Send the reinvite (revokes old tokens, creates new one, sends email)
+        # Keep the previous invitation intact if the provider rejects the resend.
         try:
-            _send_invite_link(
-                target_user.email,
-                organization=org,
-                created_by=request.user,
+            accepted = _send_invite_link(
+                target_user.email, organization=org, created_by=request.user, resend=True,
             )
+        except (EmailDeliveryError, PermissionDenied, drf_serializers.ValidationError):
+            raise
         except Exception:
-            if getattr(settings, "LMS_EMAIL_PROVIDER", "") == "resend":
-                logger.warning("LMS reinvitation delivery was not accepted")
-                raise EmailDeliveryError() from None
-            logger.exception("Reinvite email delivery failed for %s", target_user.email)
+            logger.warning("LMS reinvitation delivery was not accepted")
+            raise EmailDeliveryError() from None
+        if accepted is False:
+            return Response({"detail": "The account is already active."}, status=status.HTTP_400_BAD_REQUEST)
+        target_user.refresh_from_db()
         return Response(
             {
-                "detail": f"Reinvite sent successfully to {target_user.email}.",
+                "detail": "Invitation email accepted for delivery.",
                 "reinvite_count": target_user.reinvite_count,
                 "last_invited_at": target_user.last_invited_at,
             },

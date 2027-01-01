@@ -158,6 +158,9 @@ class UserRoleViewSet(viewsets.ModelViewSet):
 
     def _validate_org_admin_permission(self, request, target_user, role_to_assign=None, role_to_revoke=None, custom_superadmin_msg=None):
         if not self._is_org_admin(request):
+            if role_to_assign and role_to_assign.name == "superadmin" and not target_user.is_superuser:
+                from rest_framework.exceptions import PermissionDenied
+                raise PermissionDenied("Create a new Super Admin account with a secure setup invitation; existing accounts cannot be promoted here.")
             return
 
         if target_user == request.user:
