@@ -40,6 +40,88 @@ def test_pilot_refuses_unsafe_config(key, value):
     assert key in result.stderr
 
 
+def test_pilot_optional_s3_media_uploads():
+    code = """
+import django
+django.setup()
+from django.conf import settings
+assert settings.USE_S3
+assert settings.STORAGES['default']['BACKEND'].endswith('S3Boto3Storage')
+assert settings.FILE_UPLOAD_HANDLERS != ['lms_core.prototype.NoUploadHandler']
+assert settings.AWS_DEFAULT_ACL is None
+assert settings.PILOT_MAX_REQUEST_BYTES == 100 * 1024 * 1024
+"""
+    result = run(
+        code,
+        USE_S3="True",
+        AWS_S3_ACCESS_KEY_ID="synthetic",
+        AWS_S3_SECRET_ACCESS_KEY="synthetic",
+        AWS_STORAGE_BUCKET_NAME="lms-test-only",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_pilot_s3_multipart_accepts_large_file():
+    code = """
+import django
+django.setup()
+from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.http import JsonResponse
+from django.test import RequestFactory
+from rest_framework.test import APIRequestFactory
+from lms_core.prototype import PilotBoundary
+size = 2 * 1024 * 1024
+assert settings.DATA_UPLOAD_MAX_MEMORY_SIZE == 1024 * 1024
+assert settings.PILOT_MAX_REQUEST_BYTES == 100 * 1024 * 1024
+request = APIRequestFactory().post('/lms/api/test/', {
+    'title': 'Lesson',
+    'learning_material_content_file': SimpleUploadedFile(
+        'lesson.mp4', b'x' * size, content_type='video/mp4'),
+}, format='multipart')
+assert int(request.META['CONTENT_LENGTH']) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+assert request.POST['title'] == 'Lesson'
+assert request.FILES['learning_material_content_file'].size == size
+edge = {'HTTP_X_LMS_EDGE_TOKEN': settings.LMS_EDGE_TOKEN, 'HTTP_X_LMS_CLIENT_IP': '2001:db8::1'}
+def view(_request):
+    return JsonResponse({'ok': True})
+allowed = RequestFactory().generic('POST', '/lms/api/test/', data=b'',
+    content_type='multipart/form-data; boundary=x', CONTENT_LENGTH=str(size), **edge)
+assert PilotBoundary(view)(allowed).status_code == 200
+blocked = RequestFactory().generic('POST', '/lms/api/test/', data=b'',
+    content_type='multipart/form-data; boundary=x',
+    CONTENT_LENGTH=str(100 * 1024 * 1024 + 1), **edge)
+assert PilotBoundary(view)(blocked).status_code == 413
+"""
+    result = run(
+        code,
+        USE_S3="True",
+        AWS_S3_ACCESS_KEY_ID="synthetic",
+        AWS_S3_SECRET_ACCESS_KEY="synthetic",
+        AWS_STORAGE_BUCKET_NAME="lms-test-only",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("key,value", [
+    ("AWS_S3_ACCESS_KEY_ID", ""),
+    ("AWS_S3_SECRET_ACCESS_KEY", ""),
+    ("AWS_STORAGE_BUCKET_NAME", ""),
+    ("AWS_S3_REGION_NAME", ""),
+])
+def test_pilot_s3_requires_credentials(key, value):
+    env = {
+        "USE_S3": "True",
+        "AWS_S3_ACCESS_KEY_ID": "synthetic",
+        "AWS_S3_SECRET_ACCESS_KEY": "synthetic",
+        "AWS_STORAGE_BUCKET_NAME": "lms-test-only",
+    }
+    env[key] = value
+    result = run("import lms_core.prototype_settings", **env)
+    assert result.returncode != 0
+    assert key in result.stderr
+
+
 def test_pilot_wsgi_boundary_and_configuration():
     result = run("""
 import django

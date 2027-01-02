@@ -11,6 +11,10 @@ vi.mock('../../../lib/api/organizations', () => ({
   saveVideoProgressApi: vi.fn(),
 }))
 
+vi.mock('../../../lib/auth', () => ({
+  getStoredToken: vi.fn(() => 'jwt-token'),
+}))
+
 const savedProgress = {
   watch_seconds: 30,
   completion_percentage: 30,
@@ -76,5 +80,43 @@ describe('TrackedVideoPlayer', () => {
     })
     await waitFor(() => expect(onNodeCompleted).toHaveBeenCalledTimes(1))
     expect(screen.getByText('Video completed')).toBeDefined()
+  })
+
+  it('leaves S3 signed video URLs unchanged', async () => {
+    const signedUrl =
+      'https://vsph-lms-media-prod.s3.ap-south-1.amazonaws.com/media/lesson.mp4?X-Amz-Signature=abc'
+    render(
+      <TrackedVideoPlayer
+        orgId="1"
+        courseId="2"
+        moduleId="3"
+        nodeId={4}
+        title="S3 video"
+        url={signedUrl}
+        isDone={false}
+      />,
+    )
+
+    const video = await screen.findByTitle('S3 video')
+    expect(video.getAttribute('src')).toBe(signedUrl)
+  })
+
+  it('appends the token only to local LMS media URLs', async () => {
+    render(
+      <TrackedVideoPlayer
+        orgId="1"
+        courseId="2"
+        moduleId="3"
+        nodeId={4}
+        title="Local video"
+        url="http://localhost/lms/media/lesson.mp4"
+        isDone={false}
+      />,
+    )
+
+    const video = await screen.findByTitle('Local video')
+    expect(video.getAttribute('src')).toBe(
+      'http://localhost/lms/media/lesson.mp4?access_token=jwt-token',
+    )
   })
 })

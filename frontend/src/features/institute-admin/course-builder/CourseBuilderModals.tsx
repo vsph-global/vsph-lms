@@ -223,6 +223,10 @@ export function NodeEditContentModal({
           onUrlChange={(url) =>
             setState((p) => (p ? { ...p, contentUrl: url } : p))
           }
+          file={state.contentFile ?? null}
+          onFileChange={(f) =>
+            setState((p) => (p ? { ...p, contentFile: f } : p))
+          }
         />
         <div>
           <label

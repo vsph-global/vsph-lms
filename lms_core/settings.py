@@ -388,6 +388,7 @@ if USE_S3:
     AWS_SECRET_ACCESS_KEY = get_secret("AWS_S3_SECRET_ACCESS_KEY")
     AWS_STORAGE_BUCKET_NAME = get_secret("AWS_STORAGE_BUCKET_NAME")
     AWS_S3_REGION_NAME = get_secret("AWS_S3_REGION_NAME", default="ap-south-1")
+    AWS_S3_ENDPOINT_URL = f"https://s3.{AWS_S3_REGION_NAME}.amazonaws.com"
     AWS_S3_FILE_OVERWRITE = False
     AWS_QUERYSTRING_AUTH = True
     AWS_S3_SIGNATURE_VERSION = 's3v4'

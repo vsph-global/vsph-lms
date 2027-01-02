@@ -203,6 +203,7 @@ assert len(before) == 2
 executor = MigrationExecutor(connection)
 assert set(executor.loader.applied_migrations) == set(executor.loader.graph.nodes)
 assert ('curriculum', '0041_videoprogress') in executor.loader.applied_migrations
+assert ('curriculum', '0042_learningmaterial_content_file') in executor.loader.applied_migrations
 check_database(report)
 assert 'schema verified:' in messages[-1] and 'no changes' in messages[-1]
 assert progress_snapshot() == before
