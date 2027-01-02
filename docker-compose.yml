@@ -75,8 +75,12 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       DOMAIN: ${DOMAIN:-}
 
-      # Uploads go to the container filesystem, not S3.
-      USE_S3: "False"
+      # Uploads use local disk unless S3 is configured in .env.
+      USE_S3: "${USE_S3:-False}"
+      AWS_STORAGE_BUCKET_NAME: "${AWS_STORAGE_BUCKET_NAME:-}"
+      AWS_S3_REGION_NAME: "${AWS_S3_REGION_NAME:-ap-south-1}"
+      AWS_S3_ACCESS_KEY_ID: "${AWS_S3_ACCESS_KEY_ID:-}"
+      AWS_S3_SECRET_ACCESS_KEY: "${AWS_S3_SECRET_ACCESS_KEY:-}"
 
       # Cookie scoping under /lms/ (ticket 005). Session and CSRF cookies are
       # scoped to the /lms/ path so they do not collide with CRM cookies on

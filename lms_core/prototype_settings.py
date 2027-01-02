@@ -40,8 +40,14 @@ redis = urlsplit(base.CACHES["default"]["LOCATION"])
 require(bool(redis.hostname) and ((redis.scheme == "rediss" and redis.password) or
         (redis.scheme == "redis" and "." not in redis.hostname and redis.hostname.startswith("red-"))),
         "REDIS_URL (managed internal or TLS cache)")
-require(not base.USE_S3 and not base.env.bool("USE_AWS_SECRETS", default=False), "USE_S3/USE_AWS_SECRETS=False")
+require(not base.env.bool("USE_AWS_SECRETS", default=False), "USE_AWS_SECRETS=False")
 require(os.getenv("AWS_EC2_METADATA_DISABLED", "").lower() == "true", "AWS_EC2_METADATA_DISABLED=true")
+if base.USE_S3:
+    require(bool(base.AWS_ACCESS_KEY_ID), "AWS_S3_ACCESS_KEY_ID")
+    require(bool(base.AWS_SECRET_ACCESS_KEY), "AWS_S3_SECRET_ACCESS_KEY")
+    require(bool(base.AWS_STORAGE_BUCKET_NAME), "AWS_STORAGE_BUCKET_NAME")
+    require(bool(base.AWS_S3_REGION_NAME), "AWS_S3_REGION_NAME")
+    AWS_DEFAULT_ACL = None
 
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
 SESSION_COOKIE_PATH = CSRF_COOKIE_PATH = "/lms/"
@@ -90,8 +96,10 @@ if LMS_RESEND_ENABLED:
             validate_public_email(address)
         except ValidationError:
             raise ImproperlyConfigured("Pilot requires valid LMS_PILOT_EMAIL_ALLOWED_RECIPIENTS") from None
-STORAGES = {**base.STORAGES, "default": {"BACKEND": "lms_core.prototype.NoMediaStorage"}}
-FILE_UPLOAD_HANDLERS = ["lms_core.prototype.NoUploadHandler"]
+if not base.USE_S3:
+    STORAGES = {**base.STORAGES, "default": {"BACKEND": "lms_core.prototype.NoMediaStorage"}}
+    FILE_UPLOAD_HANDLERS = ["lms_core.prototype.NoUploadHandler"]
+PILOT_MAX_REQUEST_BYTES = 100 * 1024 * 1024 if base.USE_S3 else 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 1024 * 1024
 # Only small real-time jobs run, after database commit. No queued/scheduled delivery.
 CELERY_TASK_ALWAYS_EAGER = True

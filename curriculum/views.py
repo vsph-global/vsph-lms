@@ -1096,6 +1096,8 @@ class NodeContentUpdateAPIView(APIView):
             'content_text': request.data.get('learning_material_content_text'),
         }
         material_data = {k: v for k, v in material_data.items() if v is not None}
+        if material_data.get('content_file') and 'content_url' not in material_data:
+            material_data['content_url'] = None
 
         m_serializer = LearningMaterialSerializer(material, data=material_data, partial=True)
         if not m_serializer.is_valid():

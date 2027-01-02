@@ -28,13 +28,13 @@ const DEFAULT_PROGRESS: ApiVideoProgress = {
   node_completed: false,
 };
 
-/** Append the JWT access token as a query param to media URLs so the browser's
- * <video> tag (which cannot send a Bearer header) can authenticate with Django's
- * login_required media view. Non-media URLs (e.g. YouTube, w3schools) are returned
- * unchanged. */
+/** Append the JWT access token as a query param to local Django media URLs so the
+ * browser's <video> tag (which cannot send a Bearer header) can authenticate with
+ * Django's login_required media view. S3 signed URLs and other URLs are returned
+ * unchanged (adding a query param would invalidate the S3 signature). */
 function mediaUrlWithToken(url: string | undefined): string | undefined {
   if (!url) return url;
-  if (!url.includes("/media/")) return url;
+  if (!url.includes("/lms/media/")) return url;
   const token = getStoredToken();
   if (!token) return url;
   const separator = url.includes("?") ? "&" : "?";

@@ -66,7 +66,7 @@ class PilotBoundary:
         length = request.META.get("CONTENT_LENGTH")
         if length:
             try:
-                if not 0 <= int(length) <= settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
+                if not 0 <= int(length) <= settings.PILOT_MAX_REQUEST_BYTES:
                     return finish(HttpResponse(status=413))
             except ValueError:
                 return finish(HttpResponse(status=400))

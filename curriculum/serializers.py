@@ -307,7 +307,7 @@ class ChapterSerializer(serializers.ModelSerializer):
 class LearningMaterialSerializer(serializers.ModelSerializer):
     class Meta:
         model = LearningMaterial
-        fields = ['id', 'node', 'content_type', 'content_url', 'created_at', 'updated_at']
+        fields = ['id', 'node', 'content_type', 'content_url', 'content_file', 'created_at', 'updated_at']
         read_only_fields = ['node']
 
 class TaskSerializer(serializers.ModelSerializer):
@@ -468,6 +468,12 @@ class NodeSerializer(serializers.ModelSerializer):
         allow_blank=True,
         write_only=True,
         help_text="URL for external content like videos or files stored in S3."
+    )
+    learning_material_content_file = serializers.FileField(
+        required=False,
+        write_only=True,
+        allow_null=True,
+        help_text="Upload PDF, Doc, or Video files."
     )
 
     # Flattened Task WRITE fields
@@ -644,13 +650,15 @@ class NodeSerializer(serializers.ModelSerializer):
 
         return super().to_internal_value(data)
 
-    def _create_learning_material(self, node, lm_type, lm_url):
+    def _create_learning_material(self, node, lm_type, lm_url, lm_file=None):
         if not lm_type:
             return
         LearningMaterial.objects.create(
             node=node,
             content_type=lm_type,
-            content_url=lm_url,
+            # An uploaded file wins over the URL field.
+            content_url=None if lm_file else lm_url,
+            content_file=lm_file,
         )
 
     def _create_task(self, node, task_title, task_fmt):
@@ -824,6 +832,7 @@ class NodeSerializer(serializers.ModelSerializer):
 
         lm_type = validated_data.pop('learning_material_content_type', None)
         lm_url = validated_data.pop('learning_material_content_url', None)
+        lm_file = validated_data.pop('learning_material_content_file', None)
 
         task_title = validated_data.pop('task_title', None)
         task_fmt = {
@@ -840,7 +849,7 @@ class NodeSerializer(serializers.ModelSerializer):
         quiz_payload = self._prepare_quiz_payload(validated_data)
 
         node = Node.objects.create(**validated_data)
-        self._create_learning_material(node, lm_type, lm_url)
+        self._create_learning_material(node, lm_type, lm_url, lm_file)
         self._create_task(node, task_title, task_fmt)
         self._build_quizzes(node, quiz_payload)
 
@@ -855,6 +864,12 @@ class NodeSerializer(serializers.ModelSerializer):
         val = validated_data.pop('learning_material_content_url', None)
         if val is not None:
             lm_data['content_url'] = val
+
+        lm_file = validated_data.pop('learning_material_content_file', None)
+        if lm_file is not None:
+            lm_data['content_file'] = lm_file
+            # Uploaded file wins over any previously stored URL.
+            lm_data['content_url'] = None
         return lm_data, lm_type
 
     def _pop_task_data(self, validated_data):
@@ -932,7 +947,7 @@ class NodeSerializer(serializers.ModelSerializer):
             'id', 'module', 'chapter', 'title', 'description', 'sequence_order', 'prerequisite_node',
             'focus_areas', 'quick_outline',
             # write-only inputs
-            'learning_material_content_type', 'learning_material_content_url',
+            'learning_material_content_type', 'learning_material_content_url', 'learning_material_content_file',
             'task_title', 'task_allow_link', 'task_allow_paragraph', 'task_allow_pdf',
             'task_allow_screenshot', 'task_allow_code_block', 'task_allow_file',
             'task_description', 'task_attachment',
@@ -976,6 +991,7 @@ class NodeContentUpdateSerializer(serializers.Serializer):
     # Material fields
     learning_material_content_type = serializers.ChoiceField(choices=LearningMaterial.CONTENT_TYPE_CHOICES, required=False)
     learning_material_content_url = serializers.CharField(required=False, allow_null=True, allow_blank=True)
+    learning_material_content_file = serializers.FileField(required=False, allow_null=True)
 
     def validate(self, data):
         try:

@@ -3,7 +3,9 @@
 This opt-in Render profile runs real LMS authentication, tenants, roles, courses,
 quizzes and progress on an **isolated, synthetic company database**. It does
 not grant accounts or skip existing permissions. No CRM or marketing routes
-are part of this rollout. Production continues to use `lms_core.production_settings`.
+are part of this rollout. The hosted `app.vsph.in` Render rollout currently runs
+this profile on a synthetic database; the full production stack uses
+`lms_core.production_settings`.
 
 ## Runtime
 
@@ -23,7 +25,8 @@ keep-alive, paid service, or real student data.
 | `LMS_PILOT_DB_HOST`, `LMS_PILOT_DB_NAME` | Independently confirm exact database hostname and database name against the intended new Neon branch |
 | `REDIS_URL` | Dedicated internal Render Key Value URL (same region, no external access; enable internal auth) or authenticated TLS endpoint |
 | `CELERY_BROKER_URL` | `memory://` (required by base import; pilot runs supported request-triggered tasks eagerly) |
-| `AWS_EC2_METADATA_DISABLED`, `USE_S3`, `USE_AWS_SECRETS` | `true`, `False`, `False`; no SMTP/SES or storage credentials |
+| `AWS_EC2_METADATA_DISABLED`, `USE_S3`, `USE_AWS_SECRETS` | `true`, `False`, `False` by default; `USE_S3=True` enables private S3 media uploads (100 MB request cap) |
+| `AWS_STORAGE_BUCKET_NAME`, `AWS_S3_REGION_NAME`, `AWS_S3_ACCESS_KEY_ID`, `AWS_S3_SECRET_ACCESS_KEY` | Required when `USE_S3=True`; private bucket credentials only |
 
 **Edge:** build the frontend with `VITE_API_BASE_URL=/lms/api`. Serve compiled
 SPA/assets at `/lms/`; proxy `/lms/api/*` unchanged (method, body, query,
@@ -115,8 +118,8 @@ Store the key only in Render secret environment settings.
 | `LMS_PILOT_EMAIL_ALLOW_ALL_VALID_RECIPIENTS` | Default `0` (explicit list only); set `1` only with owner approval for broad LMS transactional mail |
 | `LMS_PILOT_EMAIL_ALLOWED_RECIPIENTS` | Default mode: comma-separated approved mailboxes; broad mode: empty (do not use wildcards) |
 
-Keep all secure pilot/edge/database settings and `USE_S3=False`. Default
-delivery remains restricted to the explicit list. Broad delivery and a
+Keep all secure pilot/edge/database settings. Media storage follows the
+`USE_S3` setting above. Default delivery remains restricted to the explicit list. Broad delivery and a
 nonempty list cannot be configured together. Broad delivery validates each
 individual mailbox and only applies to existing LMS-authorized mail flows;
 it adds no relay endpoint or scheduled send, and does not authorize importing
@@ -127,7 +130,8 @@ inbox delivery. Password reset responses are uniform even on provider failure;
 authorized invite/reinvite failure rolls back pending account/token changes.
 The reset email uses the VSPH CRM's navy header/footer and table-based HTML
 layout, plus a plaintext alternative. Turn off provider click/open tracking for
-credential emails. No bulk/file uploads are enabled.
+credential emails. Bulk-upload routes remain disabled; optional S3 media
+uploads follow `USE_S3`.
 
 Local and hosted tests use mocked HTTP only. After operator approval, test
 one owner-controlled mailbox end to end, including link consumption, before
@@ -137,11 +141,30 @@ scope. Existing auth, tenant rules and reset throttling are unchanged.
 Current free quota is 100/day and 3,000/month per Resend team; do not enable
 paid overages.
 
+## Explicit schema upgrade
+
+An initialized pilot never migrates automatically through the release hook.
+After reviewing the migration and taking a backup, apply only the reviewed
+change with the pilot environment, for example
+`python manage.py migrate curriculum 0042_learningmaterial_content_file`,
+then deploy the matching reviewed code. Deploying first fails closed because
+preflight refuses pending migrations. Confirm preflight reports `pending=0`
+and the adoption/schema guard passes before routing traffic. Keep
+`LMS_PILOT_ADOPT_EXISTING=1` on an adopted database; do not replace it with
+bootstrap variables.
+
+For S3 media uploads in the Render pilot, apply the migration first, then set
+`USE_S3=True` and the four `AWS_*` variables in the table above and redeploy.
+Without `USE_S3=True`, the existing `NoMediaStorage` and `NoUploadHandler`
+behavior is unchanged.
+
 ## Limitations
 
 * Mail, including password reset and invitations, is unavailable unless the
-  above opt-in is configured. No reset links or tokens are logged. No S3,
-  download URLs, or file uploads. Database-only operations and fileless forms
+  above opt-in is configured. No reset links or tokens are logged. With
+  `USE_S3=False` there is no S3, media URL or file upload support; with
+  `USE_S3=True` approved uploads go to the private bucket and API responses
+  return short-lived signed URLs. Database-only operations and fileless forms
   keep their normal permissions.
 * Jobs dispatched by a request run inline. There is no durable queue, independent
   worker or periodic analytics scheduler. Large or long-running jobs are not

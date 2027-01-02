@@ -634,7 +634,9 @@ export default function CourseDetail() {
                   return;
                 }
                 try {
+                  const fileProvided = !!nodeEditModal.contentFile;
                   const urlProvided =
+                    !fileProvided &&
                     nodeEditModal.contentUrl.trim().length > 0;
                   await updateModuleNodeApi(
                     orgId,
@@ -650,6 +652,12 @@ export default function CourseDetail() {
                         ? {
                             learning_material_content_type:
                               nodeEditModal.contentType,
+                          }
+                        : {}),
+                      ...(fileProvided
+                        ? {
+                            learning_material_content_file:
+                              nodeEditModal.contentFile ?? undefined,
                           }
                         : {}),
                       ...(urlProvided
@@ -675,7 +683,7 @@ export default function CourseDetail() {
                   );
                 }
               }}
-              className="space-y-4"
+              className="space-y-4 max-h-[calc(100vh-8rem)] overflow-y-auto pr-1"
             >
               <div>
                 <label
@@ -735,11 +743,53 @@ export default function CourseDetail() {
                   />
                 </div>
                 <div className="sm:col-span-2">
+                  {nodeEditModal.contentType !== "link" && (
+                    <>
+                      <label
+                        htmlFor="node-content-file"
+                        className="block text-sm font-medium text-slate-700 mb-1"
+                      >
+                        Upload file
+                      </label>
+                      <input
+                        id="node-content-file"
+                        type="file"
+                        accept={
+                          nodeEditModal.contentType === "video"
+                            ? "video/*"
+                            : nodeEditModal.contentType === "pdf"
+                              ? "application/pdf"
+                              : undefined
+                        }
+                        onChange={(e) =>
+                          setNodeEditModal((p) =>
+                            p
+                              ? {
+                                  ...p,
+                                  contentFile: e.target.files?.[0] ?? null,
+                                }
+                              : p,
+                          )
+                        }
+                        className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-teal/20 focus:border-brand-teal outline-none bg-slate-50"
+                      />
+                      {nodeEditModal.contentFile && (
+                        <p className="mt-1 text-xs text-slate-500">
+                          {nodeEditModal.contentFile.name} (
+                          {Math.round(nodeEditModal.contentFile.size / 1024)} KB)
+                        </p>
+                      )}
+                    </>
+                  )}
                   <label
                     htmlFor="node-content-url"
-                    className="block text-sm font-medium text-slate-700 mb-1"
+                    className={`block text-sm font-medium text-slate-700 mb-1 ${
+                      nodeEditModal.contentType !== "link" ? "mt-2" : ""
+                    }`}
                   >
-                    {nodeEditModal.contentType === "link" ? "URL" : "File URL"}
+                    {nodeEditModal.contentType === "link"
+                      ? "URL"
+                      : "Or File URL"}
                   </label>
                   <input
                     id="node-content-url"
@@ -790,7 +840,7 @@ export default function CourseDetail() {
                   placeholder="Example: What is Python? · Overview · Troubleshooting"
                 />
               </div>
-              <div className="flex gap-3 pt-2">
+              <div className="sticky bottom-0 z-10 flex gap-3 bg-white pt-2">
                 <button
                   type="button"
                   onClick={() => setNodeEditModal(null)}

@@ -4,6 +4,9 @@
 """Optional Gunicorn hook used only by the company synthetic pilot."""
 import os
 
+# Private S3 uploads can outlast Gunicorn's default 30-second worker timeout.
+timeout = 300
+
 
 def on_starting(server):
     if os.environ.get("DJANGO_SETTINGS_MODULE") != "lms_core.prototype_settings":

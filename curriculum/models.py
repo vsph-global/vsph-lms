@@ -125,6 +125,7 @@ class LearningMaterial(SoftDeleteMixin):
     node = models.OneToOneField(Node, on_delete=models.CASCADE, related_name='learning_material')
     content_type = models.CharField(max_length=20, choices=CONTENT_TYPE_CHOICES)
     content_url = models.URLField(blank=True, null=True, help_text="URL for external content like videos or files stored in S3.")
+    content_file = models.FileField(upload_to=organization_directory_path, blank=True, null=True, max_length=500)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
