@@ -32,6 +32,7 @@ export type NewResourceInput = {
   title: string
   type: string
   url: string
+  file?: File | null
   focusNotes?: string
   outline?: string
 }
@@ -42,7 +43,8 @@ export async function createResourceNode(ctx: ItemCreateContext, res: NewResourc
     description: res.focusNotes ?? '',
     chapter: ctx.chapterId ?? undefined,
     learning_material_content_type: resourceTypeToLabel(res.type),
-    learning_material_content_url: res.url || undefined,
+    learning_material_content_url: res.file ? undefined : res.url || undefined,
+    learning_material_content_file: res.file ?? undefined,
     focus_areas: res.focusNotes ?? undefined,
     quick_outline: res.outline ?? undefined,
   })
