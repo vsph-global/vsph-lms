@@ -71,6 +71,8 @@ export function ResourceModal({
       : EMPTY_RES_FORM,
   )
   const [saving, setSaving] = useState(false)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const canUpload = !!immediateCreate && !editingResource
 
   const submitLabel = getSubmitLabel({ saving, editing: !!editingResource, addLabel: 'Add', saveLabel: 'Save' })
 
@@ -80,8 +82,10 @@ export function ResourceModal({
       showToast('Title is required.', 'warning')
       return
     }
-    if (!form.url.trim()) {
-      showToast('URL is required.', 'warning')
+    const acceptsUpload = canUpload && form.type !== 'link'
+    const uploadFile = acceptsUpload ? selectedFile : null
+    if (!form.url.trim() && !uploadFile) {
+      showToast(acceptsUpload ? 'URL or file is required.' : 'URL is required.', 'warning')
       return
     }
 
@@ -94,9 +98,19 @@ export function ResourceModal({
 
     // API-backed course: create the node on the server right away.
     if (immediateCreate && !editingResource) {
+      const create = () => createResourceNode(immediateCreate, { ...common, url: form.url.trim(), file: uploadFile })
+      if (uploadFile) {
+        // Uploads can be slow — close the modal right away and let the toast
+        // track progress in the background so the user can keep working.
+        onClose()
+        withUploadToast('content', create, { successMessage: 'Resource added.' })
+          .then(() => onSaved())
+          .catch(() => {})
+        return
+      }
       setSaving(true)
       try {
-        await createResourceNode(immediateCreate, { ...common, url: form.url.trim() })
+        await create()
         showToast('Resource added.', 'success')
         onClose()
         onSaved()
@@ -133,9 +147,14 @@ export function ResourceModal({
         <ResourceContentField
           idPrefix={`res-${programId}`}
           type={form.type}
-          onTypeChange={(v) => setForm((p) => ({ ...p, type: v, url: '' }))}
+          onTypeChange={(v) => {
+            setForm((p) => ({ ...p, type: v, url: '' }))
+            setSelectedFile(null)
+          }}
           url={form.url}
           onUrlChange={(url) => setForm((p) => ({ ...p, url }))}
+          file={canUpload ? selectedFile : undefined}
+          onFileChange={canUpload ? setSelectedFile : undefined}
           required={!editingResource}
         />
         <div>
